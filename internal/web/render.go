@@ -120,10 +120,11 @@ func icon(name string) template.HTML {
 func (s *Server) parseTemplates() error {
 	funcs := template.FuncMap{
 		// lvl packs a lint rule select's name, label and value.
-		"lvl":  func(n, l, v string) map[string]string { return map[string]string{"N": n, "L": l, "V": v} },
-		"brk":  nameBreaks,
-		"icon": icon,
-		"inc":  func(i int) int { return i + 1 },
+		"lvl":           func(n, l, v string) map[string]string { return map[string]string{"N": n, "L": l, "V": v} },
+		"rejectReasons": func() []string { return rejectReasons },
+		"brk":           nameBreaks,
+		"icon":          icon,
+		"inc":           func(i int) int { return i + 1 },
 		// blogsOn: the optional blog feature is on (XPOST_BLOGS_ENABLED).
 		"blogsOn": func() bool { return s.cfg.BlogsEnabled },
 		"money":   money,

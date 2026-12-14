@@ -324,3 +324,56 @@ document.querySelectorAll('[data-topics]').forEach(function (fs) {
       .then(function () { btns.forEach(function (b) { if (b.isConnected) b.disabled = false; }); });
   });
 })();
+// Reject panel: replaces the Reject button in place with a reason dropdown;
+// choosing "Explain reason..." reveals and focuses the text field.
+(function () {
+  function sync(form) {
+    var sel = form.querySelector('[data-reject-select]');
+    if (!sel) return;
+    form.classList.toggle('rej-custom-open', sel.value === 'custom');
+  }
+  function close(d) {
+    var form = d.querySelector('.rejform');
+    if (form) { form.reset(); sync(form); }
+    d.open = false;
+    var sum = d.querySelector('summary');
+    if (sum) sum.focus();
+  }
+  function syncAll() { document.querySelectorAll('.rejform').forEach(sync); }
+  syncAll();
+  window.addEventListener('pageshow', syncAll);
+  document.addEventListener('toggle', function (e) {
+    var d = e.target;
+    if (!d || !d.matches || !d.matches('details.rej')) return;
+    var form = d.querySelector('.rejform');
+    if (form) sync(form);
+    if (d.open) {
+      var sel = d.querySelector('[data-reject-select]');
+      if (sel) sel.focus();
+    }
+  }, true);
+  document.addEventListener('change', function (e) {
+    var sel = e.target;
+    if (!sel || !sel.matches || !sel.matches('[data-reject-select]')) return;
+    var form = sel.closest('.rejform');
+    if (!form) return;
+    sync(form);
+    if (sel.value === 'custom') {
+      var ta = form.querySelector('textarea[name=reason]');
+      if (ta) ta.focus();
+    }
+  });
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-reject-cancel]');
+    if (!btn) return;
+    var d = btn.closest('details.rej');
+    if (d) close(d);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var d = e.target && e.target.closest && e.target.closest('details.rej[open]');
+    if (!d) return;
+    e.preventDefault();
+    close(d);
+  });
+})();
