@@ -29,6 +29,8 @@ svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .btn:hover{text-decoration:none;background:#f9fafb}
 .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}.btn.pri:hover{background:var(--accent-ink)}
 .btn.danger{color:var(--bad);border-color:#efc9c6}
+.btn.danger.solid{background:var(--bad);border-color:var(--bad);color:#fff}
+.btn.danger.solid:hover{background:#a52a23;border-color:#a52a23}
 .btn.ghost{border-color:transparent;background:transparent}
 .btn:disabled,.btn.dis{background:#e6e9ef;border-color:#e6e9ef;color:#6b7280;cursor:not-allowed}
 .btn svg.i{width:16px;height:16px}
@@ -113,9 +115,24 @@ form{margin:0}
 details.rej{grid-column:span 1}
 details.rej>summary{list-style:none}
 details.rej>summary::-webkit-details-marker{display:none}
-details.rej[open]{grid-column:1/-1}
+details.rej>summary .rej-lbl{display:inline-flex;align-items:center;gap:5px}
+details.rej>summary .rej-xlbl{display:none}
+details.rej[open]{grid-column:1/-1;background:#fef8f8;border:1px solid #f0d0cd;border-radius:10px;padding:10px}
+details.rej[open]>summary{background:var(--surface);border-color:var(--line2);color:var(--ink2)}
+details.rej[open]>summary .rej-lbl{display:none}
+details.rej[open]>summary .rej-xlbl{display:inline}
+.js details.rej[open]>summary{display:none}
 .rejform{margin-top:8px;display:grid;gap:8px}
-.rejform textarea{min-height:64px}
+.js details.rej[open] .rejform{margin-top:0}
+.rejform .rej-hd{font-weight:600;color:var(--ink2)}
+.rejform .rej-sel{min-height:34px;padding:5px 8px;font-size:13px;max-width:100%}
+.rej-custom{display:grid;gap:5px}
+.js .rejform:not(.rej-custom-open) .rej-custom{display:none}
+.rejform textarea{min-height:64px;font-size:13px;padding:7px 9px}
+.rej-acts{display:grid;grid-template-columns:1fr;gap:6px}
+.rej-cancel{display:none}
+.js .rej-acts{grid-template-columns:auto minmax(0,1fr)}
+.js .rej-cancel{display:inline-flex;padding:0 10px}
 .qcard .hint{margin-top:10px}
 .empty{border:1px dashed var(--line2);border-radius:12px;padding:16px 18px;color:var(--muted);display:flex;gap:8px;align-items:flex-start}
 .reason{margin-top:8px}
@@ -568,7 +585,10 @@ input[type=text],input[type=url],input[type=email],input[type=password],input[ty
 .wh{padding:12px}
 .keyf{min-height:44px}
 .whbt .btn{min-height:44px}
-details.rej[open]{grid-column:1/-1}
+details.rej[open]{grid-column:1/-1;padding:12px}
+.rejform .rej-sel,.rejform textarea{min-height:44px;font-size:16px}
+.rejform .rej-acts .btn{min-height:44px;font-size:14px}
+.js .rej-acts{grid-template-columns:1fr 1.4fr;gap:8px}
 .cost-d{display:none}
 .xlinks a{min-height:40px}
 /* Four status chips: two even rows instead of one chip wrapping alone. */
@@ -950,6 +970,8 @@ div.f,legend.f{display:block;font-weight:600;font-size:13px;margin:12px 0 6px;pa
 .qnest .acts>*{flex:none}
 .qnest .acts .btn{width:auto;padding:0 12px;height:32px}
 .qnest .acts details.rej[open]{flex-basis:100%}
+.qnest .rejform{max-width:420px}
+.js .qnest .rej-acts{display:flex;justify-content:flex-end;gap:8px}
 }
 @media (max-width:760px){.pnest{padding:8px 8px 2px}.qnest{margin-left:0}}
 

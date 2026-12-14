@@ -22,10 +22,7 @@
 {{if $wait}}<span class="btn dis" aria-disabled="true" title="{{.Blocked}}">{{icon "edit"}}Edit</span>{{else}}<a class="btn" href="/drafts/{{$d.ID}}/edit">{{icon "edit"}}Edit</a>{{end}}
 {{if .CanRewrite}}{{if .RwOff}}<span class="btn rwb dis" aria-disabled="true" title="{{.RwOff}}">{{icon "rewrite"}}Rewrite</span>{{else}}<a class="btn rwb{{if .RwOpen}} on{{end}}" href="{{.RwHref}}"{{if .RwOpen}} aria-expanded="true"{{end}}>{{icon "rewrite"}}Rewrite</a>{{end}}{{end}}
 <a class="btn" href="/drafts/{{$d.ID}}/reschedule">{{icon "clock"}}Reschedule</a>
-<details class="rej"><summary class="btn danger">{{icon "x"}}Reject</summary>
-<form class="rejform" method="post" action="/drafts/{{$d.ID}}/reject"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="v" value="{{$d.Version}}"><input type="hidden" name="return" value="{{.Ret}}">
-{{if $wait}}<p class="tiny muted">Rejecting also cancels the rewrite request.</p>{{end}}<label class="small" for="reason{{$d.ID}}">Reason (optional{{if $d.TokenID}}, the agent can read it{{end}})</label><textarea id="reason{{$d.ID}}" name="reason" maxlength="500" rows="2"></textarea>
-<button class="btn danger" data-primary-submit>Reject post</button></form></details>
+{{template "rejectbox" .}}
 {{else if eq $d.Status "posting"}}<div class="small muted pubing"><span class="spin" aria-hidden="true"></span>Publishing now. Nothing to do until it resolves.</div>
 {{else if eq $d.Status "posted"}}
 {{if $b.P.PublishedURL}}<a class="btn pri wide" href="{{$b.P.PublishedURL}}" target="_blank" rel="noopener noreferrer">{{icon "ext"}}View live post</a>{{end}}

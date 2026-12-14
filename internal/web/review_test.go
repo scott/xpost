@@ -443,3 +443,116 @@ func TestQueueShowsFullText(t *testing.T) {
 		t.Errorf("full text clamped: %s", m)
 	}
 }
+
+func TestRejectReasonPresetsAndPanel(t *testing.T) {
+	e := newEnv(t, nil)
+	c, _ := e.setupOwner()
+	_, sec := e.token("sample-agent")
+	e.readyBlog("example.test")
+
+	// Future X post, past-due X post, reply, and blog post.
+	futureX := e.propose(sec, sm, testNow.Add(2*time.Hour), "Future example post")
+	pastX := e.propose(sec, sm, testNow.Add(30*time.Minute), "Soon-to-be-past example post")
+	replyID := e.proposeReply(sec, replyBody(sm, "Example reply text", nil)).ID
+	br := e.api("POST", "/api/v1/drafts", sec, blogBody("example.test", "reject-panel-blog", "Example blog opening."))
+	if br.status != http.StatusCreated {
+		t.Fatalf("blog: %d %s", br.status, br.body)
+	}
+	blogID := decodeBlog(t, br).ID
+
+	// Advance clock so pastX is in the past while futureX is still in the future.
+	e.advance(time.Hour)
+
+	q := c.get("/queue").body
+	// Helper to slice a single card's HTML by id="d<ID>".
+	cardHTML := func(page string, id int64) string {
+		t.Helper()
+		marker := `id="d` + itoa(id) + `"`
+		i := strings.Index(page, marker)
+		if i < 0 {
+			t.Fatalf("card %d not found", id)
+		}
+		end := strings.Index(page[i:], "</article>")
+		if end < 0 {
+			t.Fatalf("card %d missing closing </article>", id)
+		}
+		return page[i : i+end]
+	}
+
+	// Future X post defaults to "Skip this one".
+	fc := cardHTML(q, futureX)
+	mustHave(t, fc,
+		`name="reason_preset"`, `data-reject-select`, `data-reject-cancel`, `data-reject-custom`,
+		`<option value="Skip this one" selected>Skip this one</option>`,
+		`<option value="Out of date / no longer relevant">Out of date / no longer relevant</option>`,
+		`<option value="I don&#39;t agree with this">I don&#39;t agree with this</option>`,
+		`<option value="custom">Explain reason…</option>`,
+		`Reject draft`,
+	)
+
+	// Past-due X post defaults to "Out of date / no longer relevant".
+	pc := cardHTML(q, pastX)
+	mustHave(t, pc,
+		`<option value="Out of date / no longer relevant" selected>Out of date / no longer relevant</option>`,
+		`<option value="Skip this one">Skip this one</option>`,
+	)
+
+	// Reply has no scheduled time, so it defaults to "Skip this one" and says "Reject reply".
+	rc := cardHTML(q, replyID)
+	mustHave(t, rc,
+		`<option value="Skip this one" selected>Skip this one</option>`,
+		`Reject reply`,
+	)
+
+	// Blog post in queue and on preview page both render the reject dropdown and "Reject post".
+	bc := cardHTML(q, blogID)
+	mustHave(t, bc, `name="reason_preset"`, `Reject post`)
+	pv := c.get(path(blogID, "")).body
+	mustHave(t, pv, `name="reason_preset"`, `data-reject-cancel`, `Reject post`)
+
+	// Strict CSP: no inline scripts or styles in the reject panel.
+	mustLack(t, q, "<script>", "onclick=", "onchange=", ` style="`)
+	js := c.get("/static/xpost.js").body
+	mustHave(t, js, "[data-reject-select]", "[data-reject-cancel]", "rej-custom-open", "Escape")
+	css := c.get("/static/xpost.css").body
+	mustHave(t, css, ".js details.rej[open]>summary{display:none}", ".js .rejform:not(.rej-custom-open) .rej-custom{display:none}")
+
+	// Submitting a preset stores the preset (ignoring any leftover custom textarea text).
+	r := c.post("/queue", path(pastX, "/reject"), e.ownerForm(pastX, url.Values{
+		"reason_preset": {"Out of date / no longer relevant"},
+		"reason":        {"Leftover text that should be ignored"},
+	}))
+	if r.status != http.StatusSeeOther {
+		t.Fatalf("reject preset: %d %s", r.status, r.body)
+	}
+	gp := decode(t, e.api("GET", "/api/v1/drafts/"+itoa(pastX), sec, nil))
+	if gp.Status != "rejected" || gp.RejectReason == nil || *gp.RejectReason != "Out of date / no longer relevant" {
+		t.Fatalf("preset reject got %+v", gp)
+	}
+
+	// Submitting "custom" stores the typed explanation.
+	r = c.post("/queue", path(futureX, "/reject"), e.ownerForm(futureX, url.Values{
+		"reason_preset": {"custom"},
+		"reason":        {"Too similar to yesterday's thread"},
+	}))
+	if r.status != http.StatusSeeOther {
+		t.Fatalf("reject custom: %d %s", r.status, r.body)
+	}
+	gf := decode(t, e.api("GET", "/api/v1/drafts/"+itoa(futureX), sec, nil))
+	if gf.Status != "rejected" || gf.RejectReason == nil || *gf.RejectReason != "Too similar to yesterday's thread" {
+		t.Fatalf("custom reject got %+v", gf)
+	}
+
+	// Submitting "custom" with an empty textarea stores an empty reason cleanly.
+	r = c.post("/queue", path(replyID, "/reject"), e.ownerForm(replyID, url.Values{
+		"reason_preset": {"custom"},
+		"reason":        {"   "},
+	}))
+	if r.status != http.StatusSeeOther {
+		t.Fatalf("reject empty custom: %d %s", r.status, r.body)
+	}
+	gr := decode(t, e.api("GET", "/api/v1/drafts/"+itoa(replyID), sec, nil))
+	if gr.Status != "rejected" || (gr.RejectReason != nil && *gr.RejectReason != "") {
+		t.Fatalf("empty custom reject got %+v", gr)
+	}
+}

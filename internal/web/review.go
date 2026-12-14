@@ -523,13 +523,59 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request, u *store.User) 
 	s.afterAction(w, r, u, err, "approved")
 }
 
+// rejectReasons are the common rejection reasons offered in the queue UI.
+var rejectReasons = []string{
+	"Skip this one",
+	"Out of date / no longer relevant",
+	"I don't agree with this",
+	"Wrong tone or angle",
+	"Already covered / duplicate",
+}
+
+const (
+	rejectReasonPast   = "Out of date / no longer relevant"
+	rejectReasonCustom = "custom"
+)
+
+// DefaultRejectReason picks the initial dropdown option for a card: scheduled
+// posts whose time has passed default to "Out of date / no longer relevant".
+func (c cardView) DefaultRejectReason() string {
+	if c.When.Past && c.Reply == nil {
+		return rejectReasonPast
+	}
+	return rejectReasons[0]
+}
+
+// RejectBtnLabel is the confirm button label inside the reject panel.
+func (c cardView) RejectBtnLabel() string {
+	switch {
+	case c.Blog != nil:
+		return "Reject post"
+	case c.Reply != nil:
+		return "Reject reply"
+	default:
+		return "Reject draft"
+	}
+}
+
+// rejectReason resolves the submitted reject reason from the preset dropdown
+// and optional custom text field.
+func rejectReason(r *http.Request) string {
+	preset := strings.TrimSpace(r.PostFormValue("reason_preset"))
+	custom := r.PostFormValue("reason")
+	if preset == "" || preset == rejectReasonCustom {
+		return custom
+	}
+	return preset
+}
+
 func (s *Server) reject(w http.ResponseWriter, r *http.Request, u *store.User) {
 	id, ok := pathID(r)
 	if !ok {
 		s.notFound(w, r)
 		return
 	}
-	s.afterAction(w, r, u, s.st.Reject(r.Context(), u, id, formVersion(r), r.PostFormValue("reason")), "rejected")
+	s.afterAction(w, r, u, s.st.Reject(r.Context(), u, id, formVersion(r), rejectReason(r)), "rejected")
 }
 
 func (s *Server) deleteDraft(w http.ResponseWriter, r *http.Request, u *store.User) {

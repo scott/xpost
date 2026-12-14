@@ -57,10 +57,7 @@
 {{if and $rw (eq $rw.State "waiting")}}<span class="btn edb" aria-disabled="true" title="{{.Blocked}}"><span class="ic-d">{{icon "edit"}}</span>Edit</span>{{else}}<a class="btn edb" href="/drafts/{{$d.ID}}"><span class="ic-d">{{icon "edit"}}</span>Edit</a>{{end}}
 {{if .CanRewrite}}{{if .RwOff}}<span class="btn rwb dis" aria-disabled="true" title="{{.RwOff}}">{{icon "rewrite"}}Rewrite</span>{{else}}<a class="btn rwb{{if .RwOpen}} on{{end}}" href="{{.RwHref}}"{{if .RwOpen}} aria-expanded="true"{{end}}>{{icon "rewrite"}}Rewrite</a>{{end}}{{end}}
 <a class="btn rsb" href="/drafts/{{$d.ID}}/reschedule"><span class="ic-d">{{icon "clock"}}</span>Reschedule</a>
-<details class="rej"><summary class="btn danger"><span class="ic-d">{{icon "x"}}</span>Reject</summary>
-<form class="rejform" method="post" action="/drafts/{{$d.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="v" value="{{$d.Version}}"><input type="hidden" name="return" value="{{$.Ret}}">
-{{if and $rw (eq $rw.State "waiting")}}<p class="tiny muted">Rejecting also cancels the rewrite request.</p>{{end}}<label class="small" for="reason{{$d.ID}}">Reason (optional, the agent can read it)</label><textarea id="reason{{$d.ID}}" name="reason" maxlength="500" rows="2"></textarea>
-<button class="btn danger" data-primary-submit>Reject draft</button></form></details>
+{{template "rejectbox" .}}
 {{else if eq $d.Status "posted"}}
 <a class="btn" href="/drafts/{{$d.ID}}">View</a>
 {{else}}
@@ -134,10 +131,7 @@
 {{if eq $d.Status "pending"}}<form class="apf" method="post" action="/drafts/{{$d.ID}}/approve"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="v" value="{{$d.Version}}"><input type="hidden" name="return" value="{{$.Ret}}"><button class="btn pri"{{if .Blocked}} disabled title="{{.Blocked}}"{{end}}>{{icon "check"}}Approve</button></form>
 {{if and $rw (eq $rw.State "waiting")}}<span class="btn edb" aria-disabled="true" title="{{.Blocked}}"><span class="ic-d">{{icon "edit"}}</span>Edit</span>{{else}}<a class="btn edb" href="/drafts/{{$d.ID}}"><span class="ic-d">{{icon "edit"}}</span>Edit</a>{{end}}
 {{if .CanRewrite}}{{if .RwOff}}<span class="btn rwb dis" aria-disabled="true" title="{{.RwOff}}">{{icon "rewrite"}}Rewrite</span>{{else}}<a class="btn rwb{{if .RwOpen}} on{{end}}" href="{{.RwHref}}"{{if .RwOpen}} aria-expanded="true"{{end}}>{{icon "rewrite"}}Rewrite</a>{{end}}{{end}}
-<details class="rej"><summary class="btn danger"><span class="ic-d">{{icon "x"}}</span>Reject</summary>
-<form class="rejform" method="post" action="/drafts/{{$d.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="v" value="{{$d.Version}}"><input type="hidden" name="return" value="{{$.Ret}}">
-{{if and $rw (eq $rw.State "waiting")}}<p class="tiny muted">Rejecting also cancels the rewrite request.</p>{{end}}<label class="small" for="reason{{$d.ID}}">Reason (optional, the agent can read it)</label><textarea id="reason{{$d.ID}}" name="reason" maxlength="500" rows="2"></textarea>
-<button class="btn danger" data-primary-submit>Reject reply</button></form></details>
+{{template "rejectbox" .}}
 {{if .Blocked}}<p class="tiny why rwhy">{{.Blocked}}</p>{{end}}
 {{else if eq $d.Status "approved"}}{{if not $rp.Opened}}<a class="btn edb" href="/drafts/{{$d.ID}}"><span class="ic-d">{{icon "edit"}}</span>Edit</a>
 <form method="post" action="/drafts/{{$d.ID}}/unapprove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="v" value="{{$d.Version}}"><input type="hidden" name="return" value="{{$.Ret}}"><button class="btn">{{icon "back"}}Unapprove</button></form>{{end}}
