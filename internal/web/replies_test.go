@@ -427,3 +427,43 @@ func TestReplyStatesReachLiveTabs(t *testing.T) {
 		t.Fatal("not posted")
 	}
 }
+
+// The Replies review queue lists newest (most recent) first, while X posts
+// remain chronological (soonest first). Approving the newest reply anchors to
+// the next newest reply.
+func TestReplyQueueNewestFirst(t *testing.T) {
+	e := newEnv(t, nil)
+	c, _ := e.setupOwner()
+	_, sec := e.token("sample-agent")
+
+	p1 := e.propose(sec, sm, testNow.Add(2*time.Hour), "Example post early")
+	p2 := e.propose(sec, sm, testNow.Add(3*time.Hour), "Example post late")
+
+	r1 := e.proposeReply(sec, replyBody(sm, "Example reply oldest", nil)).ID
+	e.advance(5 * time.Minute)
+	r2 := e.proposeReply(sec, replyBody(jg, "Example reply middle", nil)).ID
+	e.advance(5 * time.Minute)
+	r3 := e.proposeReply(sec, replyBody(sm, "Example reply newest", nil)).ID
+
+	if got, want := cardIDs(c.get("/queue?kind=reply").body), []string{strconvI(r3), strconvI(r2), strconvI(r1)}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("pending replies order %v, want %v (newest first)", got, want)
+	}
+	if got, want := cardIDs(c.get("/queue?kind=reply&account="+sm).body), []string{strconvI(r3), strconvI(r1)}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("account replies order %v, want %v (newest first)", got, want)
+	}
+	if got, want := cardIDs(c.get("/queue?kind=x").body), []string{strconvI(p1), strconvI(p2)}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("X posts order %v, want %v (soonest first)", got, want)
+	}
+
+	// Approving the newest reply stays in the Replies filter at the next newest reply.
+	r := c.post("/queue?kind=reply", path(r3, "/approve"), e.ownerForm(r3, url.Values{"return": {"/queue?kind=reply"}}))
+	if want := "/queue?kind=reply&done=replyleft&reply=" + strconvI(r3) + "#d" + strconvI(r2); r.status != http.StatusSeeOther || r.loc != want {
+		t.Fatalf("approve newest reply: %d %q want %q", r.status, r.loc, want)
+	}
+
+	// Approved replies also list newest first.
+	e.approveNow(r1)
+	if got, want := cardIDs(c.get("/queue?status=approved&kind=reply").body), []string{strconvI(r3), strconvI(r1)}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("approved replies order %v, want %v (newest first)", got, want)
+	}
+}

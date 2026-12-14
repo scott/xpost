@@ -493,8 +493,8 @@ func tabWhere(status string) (string, []any) {
 // FinishDraft sets when it marks the draft posted.
 const postedAt = `COALESCE((SELECT MAX(l.at) FROM post_log l WHERE l.draft_id = drafts.id AND l.status = 'posted'), drafts.updated_at)`
 
-// Queue lists drafts for the review UI: soonest first; rejected newest
-// first; posted newest first by posted time.
+// Queue lists drafts for the review UI: soonest first; replies newest
+// first; rejected newest first; posted newest first by posted time.
 func (s *Store) Queue(ctx context.Context, f Filter) ([]*Draft, error) {
 	if f.Status == "" {
 		f.Status = StatusPending
@@ -519,6 +519,9 @@ func (s *Store) Queue(ctx context.Context, f Filter) ([]*Draft, error) {
 		args = append(args, f.Kind)
 	}
 	order := ` ORDER BY scheduled_at, id`
+	if f.Kind == KindReply {
+		order = ` ORDER BY scheduled_at DESC, id DESC`
+	}
 	switch f.Status {
 	case StatusRejected:
 		order = ` ORDER BY updated_at DESC, id DESC`
