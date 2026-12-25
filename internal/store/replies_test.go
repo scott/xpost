@@ -294,6 +294,80 @@ func TestReplyQueueFilter(t *testing.T) {
 	}
 }
 
+// The Replies review queue lists newest (most recent) first, while X posts
+// keep chronological (soonest first) order.
+func TestReplyQueueNewestFirst(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	p1 := f.create(t, f.a, "", t0.Add(time.Hour), "Example post early")
+	p2 := f.create(t, f.a, "", t0.Add(2*time.Hour), "Example post late")
+
+	r1 := f.reply(t, f.a, "sample_writer", "Example reply oldest", sampleOrig(origID))
+	f.now = t0.Add(5 * time.Minute)
+	r2 := f.reply(t, f.a, "sample_maker", "Example reply middle", sampleOrig(origID2))
+	f.now = t0.Add(10 * time.Minute)
+	r3 := f.reply(t, f.a, "sample_writer", "Example reply newest A", sampleOrig(origID))
+	// Same timestamp as r3: higher id comes first.
+	r4 := f.reply(t, f.a, "sample_writer", "Example reply newest B", sampleOrig(origID2))
+
+	idsOf := func(ds []*store.Draft) []int64 {
+		out := make([]int64, len(ds))
+		for i, d := range ds {
+			out[i] = d.ID
+		}
+		return out
+	}
+	sameIDs := func(got, want []int64) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	rs, err := f.st.Queue(ctx, store.Filter{Status: store.StatusPending, Kind: store.KindReply})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := idsOf(rs), []int64{r4.ID, r3.ID, r2.ID, r1.ID}; !sameIDs(got, want) {
+		t.Fatalf("pending replies order %v, want %v (newest first)", got, want)
+	}
+
+	acctRs, err := f.st.Queue(ctx, store.Filter{Status: store.StatusPending, Account: "sample_writer", Kind: store.KindReply})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := idsOf(acctRs), []int64{r4.ID, r3.ID, r1.ID}; !sameIDs(got, want) {
+		t.Fatalf("account replies order %v, want %v (newest first)", got, want)
+	}
+
+	xs, err := f.st.Queue(ctx, store.Filter{Status: store.StatusPending, Kind: store.KindX})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := idsOf(xs), []int64{p1.ID, p2.ID}; !sameIDs(got, want) {
+		t.Fatalf("X posts order %v, want %v (soonest first)", got, want)
+	}
+
+	// Approved replies also list newest first.
+	for _, r := range []*store.Draft{r1, r3} {
+		if err := f.st.Approve(ctx, f.owner, r.ID, r.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appr, err := f.st.Queue(ctx, store.Filter{Status: store.StatusApproved, Kind: store.KindReply})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := idsOf(appr), []int64{r3.ID, r1.ID}; !sameIDs(got, want) {
+		t.Fatalf("approved replies order %v, want %v (newest first)", got, want)
+	}
+}
+
 // Every reply state change bumps the draft version, so the live feed
 // (SSE) carries it.
 func TestReplyStatesReachTheLiveFeed(t *testing.T) {
