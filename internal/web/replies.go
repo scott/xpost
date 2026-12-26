@@ -373,7 +373,12 @@ func (s *Server) markPosted(w http.ResponseWriter, r *http.Request, u *store.Use
 		s.showQueue(w, r2, u, http.StatusBadRequest, "", "")
 		return
 	}
-	s.afterAction(w, r, u, s.st.MarkReplyPosted(ctx, u, id, formVersion(r), link), "replyposted")
+	if err := s.st.MarkReplyPosted(ctx, u, id, formVersion(r), link); err != nil {
+		s.afterAction(w, r, u, err, "replyposted")
+		return
+	}
+	ret := strings.SplitN(withQuery(back(r), "reply", ""), "#", 2)[0]
+	http.Redirect(w, r, withFlash(ret, "replyposted"), http.StatusSeeOther)
 }
 
 // ---- the reply editor ----

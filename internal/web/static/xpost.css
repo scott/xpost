@@ -89,7 +89,7 @@ form{margin:0}
 
 /* Queue */
 .filters{display:flex;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
-.qcard{display:grid;grid-template-columns:minmax(0,1fr) 228px;margin-bottom:10px}
+.qcard{display:grid;grid-template-columns:minmax(0,1fr) 228px;margin-bottom:10px;scroll-margin-top:16px}
 .qcard.warnc{border-color:#f0cfa0}
 .qmain{padding:16px 18px;min-width:0}
 .qside{border-left:1px solid var(--line);padding:16px 14px}
@@ -537,7 +537,7 @@ input[type=text],input[type=url],input[type=email],input[type=password],input[ty
 .achips a .c{color:var(--muted)}
 .achips a.on{background:var(--ink);border-color:var(--ink);color:#fff;padding-left:14px}
 .achips a.on .c{color:#c9ced8}
-.qcard{display:block;border-radius:14px}
+.qcard{display:block;border-radius:14px;scroll-margin-top:calc(64px + env(safe-area-inset-top))}
 .qmain{padding:14px 16px 4px}
 .qside{border-left:0;padding:0 16px 14px}
 .qside .prop{display:none}

@@ -111,9 +111,11 @@ func TestDefaultQueueView(t *testing.T) {
 	mustHave(t, c.get("/queue").body, `aria-current="true">Pending `, "Example post waiting")
 }
 
-// A reply approved while others wait: back to Pending with a flash that
-// carries Open on X (a POST, so opened_at is recorded; the queue's CSP
-// allows the X origin) and a View link to the approved card.
+// A reply approved while others wait: back to Pending anchored at the
+// approved reply's own card (kept in place with Open on X to post and
+// Copy text directly on the card, opening in a new tab) alongside the
+// top flash (a POST, so opened_at is recorded; the queue's CSP allows
+// the X origin).
 func TestReplyApproveWithOthersPending(t *testing.T) {
 	e := newEnv(t, nil)
 	c, _ := e.setupOwner()
@@ -122,27 +124,86 @@ func TestReplyApproveWithOthersPending(t *testing.T) {
 	text := "Example reply: small releases."
 	id := e.proposeReply(sec, replyBody(sm, text, nil)).ID
 	r := c.post("/queue", path(id, "/approve"), e.ownerForm(id, url.Values{"return": {"/queue"}}))
-	if want := "/queue?done=replyleft&reply=" + strconvI(id) + "#d" + strconvI(xid); r.status != http.StatusSeeOther || r.loc != want {
+	if want := "/queue?done=replyleft&reply=" + strconvI(id) + "#d" + strconvI(id); r.status != http.StatusSeeOther || r.loc != want {
 		t.Fatalf("approve reply: %d %q want %q", r.status, r.loc, want)
 	}
 	pg := c.get(pageOf(r.loc))
 	mustHave(t, pg.body, `class="hint ok flash rflash"`, "Approved. Open on X to post it. 1 left to review.",
 		`<form method="post" action="/drafts/`+strconvI(id)+`/open-x" target="_blank"`, `name="v" value="`,
 		`href="/queue?status=approved&amp;kind=reply#d`+strconvI(id)+`">View</a>`, `aria-current="true">Pending `)
+	want := "https://x.com/intent/post?text=" + strings.ReplaceAll(url.QueryEscape(text), "+", "%20") + "&in_reply_to=" + replyOrigID
+	card := replyCardHTML(t, pg.body, id)
+	mustHave(t, card, "Approved. Post it on X yourself.",
+		`action="/drafts/`+strconvI(id)+`/open-x" target="_blank" data-openx="`+strings.ReplaceAll(want, "&", "&amp;")+`"`,
+		"Open on X to post", "Copy text", `data-copy="copy`+strconvI(id)+`"`, "Unapprove")
 	if csp := pg.h.Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' https://x.com;") {
 		t.Fatalf("pending queue CSP %q", csp)
 	}
 	r = c.post(pageOf(r.loc), path(id, "/open-x"), e.ownerForm(id, url.Values{"return": {pageOf(r.loc)}}))
-	want := "https://x.com/intent/post?text=" + strings.ReplaceAll(url.QueryEscape(text), "+", "%20") + "&in_reply_to=" + replyOrigID
 	if r.status != http.StatusSeeOther || r.loc != want {
-		t.Fatalf("open-x from the flash: %d %q", r.status, r.loc)
+		t.Fatalf("open-x from the card: %d %q", r.status, r.loc)
 	}
 	if d := e.draft(id); d.Reply == nil || d.Reply.OpenedAt == nil {
 		t.Fatal("opened_at not recorded")
 	}
-	// A stale or wrong reply id shows no flash buttons.
+	// Once opened, the card on the pending queue switches to Mark posted,
+	// Open on X again, and Put back in queue.
+	openedBody := c.get(pageOf("/queue?done=replyleft&reply=" + strconvI(id))).body
+	openedCard := replyCardHTML(t, openedBody, id)
+	mustHave(t, openedCard, "Opened on X at", "Mark posted", "Open on X again", "Put back in queue",
+		`href="/queue?mark=`+strconvI(id)+`&amp;reply=`+strconvI(id)+`#d`+strconvI(id)+`"`)
+	// Mark posted dialog opens right on the pending queue and returns cleanly there.
+	markPage := c.get("/queue?mark=" + strconvI(id) + "&reply=" + strconvI(id)).body
+	mustHave(t, markPage, `aria-current="true">Pending `, "Mark as posted", `action="/drafts/`+strconvI(id)+`/mark-posted"`)
+	// Invalid link keeps the dialog open on the pending queue.
+	bad := c.post("/queue?mark="+strconvI(id)+"&reply="+strconvI(id), path(id, "/mark-posted"),
+		e.ownerForm(id, url.Values{"return": {"/queue?reply=" + strconvI(id) + "#d" + strconvI(id)}, "link": {"https://example.test/bad"}}))
+	if bad.status != http.StatusBadRequest || !strings.Contains(bad.body, "Mark as posted") || !strings.Contains(bad.body, "This is not an x.com link.") {
+		t.Fatalf("bad mark-posted on pending queue: %d", bad.status)
+	}
+	// Valid mark-posted succeeds and returns cleanly to Pending without stale reply= or #d.
+	done := c.post("/queue?mark="+strconvI(id)+"&reply="+strconvI(id), path(id, "/mark-posted"),
+		e.ownerForm(id, url.Values{"return": {"/queue?reply=" + strconvI(id) + "#d" + strconvI(id)}, "link": {""}}))
+	if done.status != http.StatusSeeOther || done.loc != "/queue?done=replyposted" {
+		t.Fatalf("mark-posted return: %d %q", done.status, done.loc)
+	}
+	// Posted reply no longer appears on Pending even if ?reply=<id> is revisited.
+	mustLack(t, c.get("/queue?done=replyleft&reply="+strconvI(id)).body, `id="d`+strconvI(id)+`"`, "rflash")
+
+	// A stale or wrong reply id shows no flash buttons and injects no card.
 	for _, bad := range []string{"999", strconvI(xid), "x"} {
-		mustLack(t, c.get("/queue?done=replyleft&reply="+bad).body, "rflash")
+		b := c.get("/queue?done=replyleft&reply=" + bad).body
+		mustLack(t, b, "rflash")
+	}
+}
+
+// Approving a reply in the middle of the Replies queue keeps its card in
+// the exact same position so Open on X to post appears right where the
+// owner was reviewing.
+func TestReplyApproveKeepsCardInPlace(t *testing.T) {
+	e := newEnv(t, nil)
+	c, _ := e.setupOwner()
+	_, sec := e.token("sample-agent")
+
+	r1 := e.proposeReply(sec, replyBody(sm, "Example reply oldest", nil)).ID
+	e.advance(5 * time.Minute)
+	r2 := e.proposeReply(sec, replyBody(sm, "Example reply middle", nil)).ID
+	e.advance(5 * time.Minute)
+	r3 := e.proposeReply(sec, replyBody(sm, "Example reply newest", nil)).ID
+
+	r := c.post("/queue?kind=reply", path(r2, "/approve"), e.ownerForm(r2, url.Values{"return": {"/queue?kind=reply"}}))
+	if want := "/queue?kind=reply&done=replyleft&reply=" + strconvI(r2) + "#d" + strconvI(r2); r.status != http.StatusSeeOther || r.loc != want {
+		t.Fatalf("approve middle reply: %d %q want %q", r.status, r.loc, want)
+	}
+	pg := c.get(pageOf(r.loc)).body
+	if got, want := cardIDs(pg), []string{strconvI(r3), strconvI(r2), strconvI(r1)}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("cards order %v, want %v (r2 kept in place)", got, want)
+	}
+	mustHave(t, replyCardHTML(t, pg, r2), "Approved. Post it on X yourself.", "Open on X to post", `target="_blank"`)
+	// Unapproving returns cleanly to /queue?kind=reply without stale done/reply params.
+	u := c.post(pageOf(r.loc), path(r2, "/unapprove"), e.ownerForm(r2, url.Values{"return": {"/queue?kind=reply"}}))
+	if u.status != http.StatusSeeOther || u.loc != "/queue?kind=reply&done=unapproved" {
+		t.Fatalf("unapprove: %d %q", u.status, u.loc)
 	}
 }
 
