@@ -302,11 +302,13 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 	if todayView {
 		todayFirst(drafts, start, end)
 	}
+	drafts = insertPendingReply(drafts, s.justApprovedReply(ctx, q, st, acct, kind), kind)
 	counts, _ := s.st.QueueCounts(ctx, acct, kind)
 	loc := s.zone(r)
 	agents := s.agentViews(r)
 	var cards []cardView
 	pub, _ := strconv.ParseInt(q.Get("publish"), 10, 64)
+	baseRet := withQuery(withQuery(r.URL.RequestURI(), "done", ""), "reply", "")
 	// Promos sit under their blog's card when it is on this page.
 	onPage := map[int64]bool{}
 	for _, d := range drafts {
@@ -319,7 +321,7 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 			continue
 		}
 		c := s.card(r, d, accts, loc)
-		c.CSRF, c.Ret = csrfToken(r), r.URL.RequestURI()
+		c.CSRF, c.Ret = csrfToken(r), baseRet
 		if c.Blog != nil {
 			c.Promos, c.PromoElse = s.nestedPromos(r, d, st, accts, agents, loc)
 			c.QueueNest = true
@@ -427,7 +429,7 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 	p.NewPost = "/compose"
 	// Posting and failed drafts (failed includes parts whose outcome is
 	// unknown) have no tab here: they live on the Log page, so say so.
-	p.Data = map[string]any{"Cards": cards, "Status": st, "AcctChips": acctChips, "StatusChips": statusChips, "Return": r.URL.RequestURI(),
+	p.Data = map[string]any{"Cards": cards, "Status": st, "AcctChips": acctChips, "StatusChips": statusChips, "Return": baseRet,
 		"KindChips": kindChips, "OneBlog": oneBlog, "AllBlogs": allBlogs, "ShowAccts": len(blogs) == 0 || kind == store.KindX || kind == store.KindReply, "Blogs": len(blogs) > 0, "Replies": replies, "Kind": kind, "TodayView": todayView, "ReplyFlash": rf, "CSRF": csrfToken(r),
 		"NPosting": counts.ByStatus[store.StatusPosting], "NFailed": counts.ByStatus[store.StatusFailed],
 		"NHidden": counts.ByStatus[store.StatusPosting] + counts.ByStatus[store.StatusFailed]}
@@ -452,11 +454,16 @@ func back(r *http.Request) string {
 }
 
 func withFlash(to, flash string) string {
+	base, frag, hasFrag := strings.Cut(to, "#")
 	sep := "?"
-	if strings.Contains(to, "?") {
+	if strings.Contains(base, "?") {
 		sep = "&"
 	}
-	return to + sep + "done=" + flash
+	out := base + sep + "done=" + flash
+	if hasFrag {
+		out += "#" + frag
+	}
+	return out
 }
 
 // queueFlash is the note the queue shows for ?done=KEY after an action

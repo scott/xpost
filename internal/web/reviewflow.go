@@ -70,7 +70,9 @@ func (s *Server) nextPending(ctx context.Context, ret string, id int64) int64 {
 
 // approvedLanding is where Approve goes for d. Pending left: the pending
 // view it came from (all of pending when that filter is now empty), at
-// the next card. Nothing left: the approved card.
+// the next card for scheduled posts, or at the approved reply's own card
+// (kept in place with Open on X right on the card). Nothing left: the
+// approved card.
 func (s *Server) approvedLanding(ctx context.Context, r *http.Request, d *store.Draft, next int64) string {
 	all, _ := s.st.QueueCounts(ctx, "", "")
 	id := strconv.FormatInt(d.ID, 10)
@@ -83,18 +85,67 @@ func (s *Server) approvedLanding(ctx context.Context, r *http.Request, d *store.
 	to, f := landingFilter(back(r))
 	if to != "/queue" {
 		if c, _ := s.st.QueueCounts(ctx, f.Account, f.Kind); c.ByStatus[store.StatusPending] == 0 {
-			to, next = "/queue", 0
+			to, f, next = "/queue", store.Filter{Status: store.StatusPending}, 0
 		}
 	}
 	if d.IsReply() {
-		to = withFlash(to, "replyleft") + "&reply=" + id
-	} else {
-		to = withFlash(to, "approved")
+		if (f.Kind != "" && f.Kind != store.KindReply) || (f.Account != "" && (f.Kind != store.KindReply || f.Account != d.Account)) {
+			to = "/queue"
+		}
+		return withFlash(to, "replyleft") + "&reply=" + id + "#d" + id
 	}
+	to = withFlash(to, "approved")
 	if next != 0 {
 		to += "#d" + strconv.FormatInt(next, 10)
 	}
 	return to
+}
+
+// justApprovedReply returns the approved reply named by ?reply=<id> so the
+// pending queue can keep its card in place with Open on X right on the card.
+func (s *Server) justApprovedReply(ctx context.Context, q url.Values, status, acct, kind string) *store.Draft {
+	if status != store.StatusPending || (kind != "" && kind != store.KindReply) {
+		return nil
+	}
+	id, err := strconv.ParseInt(q.Get("reply"), 10, 64)
+	if err != nil {
+		return nil
+	}
+	d, err := s.st.Draft(ctx, id)
+	if err != nil || !d.IsReply() || d.Status != store.StatusApproved {
+		return nil
+	}
+	if acct != "" && d.Account != acct {
+		return nil
+	}
+	return d
+}
+
+// insertPendingReply places a just-approved reply back into the pending
+// list in the same position it held before approval.
+func insertPendingReply(drafts []*store.Draft, d *store.Draft, kind string) []*store.Draft {
+	if d == nil {
+		return drafts
+	}
+	for _, x := range drafts {
+		if x.ID == d.ID {
+			return drafts
+		}
+	}
+	before := func(x *store.Draft) bool {
+		if kind == store.KindReply {
+			return d.ScheduledAt.After(x.ScheduledAt) || (d.ScheduledAt.Equal(x.ScheduledAt) && d.ID > x.ID)
+		}
+		return d.ScheduledAt.Before(x.ScheduledAt) || (d.ScheduledAt.Equal(x.ScheduledAt) && d.ID < x.ID)
+	}
+	i := 0
+	for i < len(drafts) && !before(drafts[i]) {
+		i++
+	}
+	drafts = append(drafts, nil)
+	copy(drafts[i+1:], drafts[i:])
+	drafts[i] = d
+	return drafts
 }
 
 // replyFlash is the pending queue's note after approving a reply with

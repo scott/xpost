@@ -455,11 +455,17 @@ func TestReplyQueueNewestFirst(t *testing.T) {
 		t.Fatalf("X posts order %v, want %v (soonest first)", got, want)
 	}
 
-	// Approving the newest reply stays in the Replies filter at the next newest reply.
+	// Approving the newest reply stays in the Replies filter anchored at its own
+	// card (kept in place with Open on X to post) ahead of the remaining pending replies.
 	r := c.post("/queue?kind=reply", path(r3, "/approve"), e.ownerForm(r3, url.Values{"return": {"/queue?kind=reply"}}))
-	if want := "/queue?kind=reply&done=replyleft&reply=" + strconvI(r3) + "#d" + strconvI(r2); r.status != http.StatusSeeOther || r.loc != want {
+	if want := "/queue?kind=reply&done=replyleft&reply=" + strconvI(r3) + "#d" + strconvI(r3); r.status != http.StatusSeeOther || r.loc != want {
 		t.Fatalf("approve newest reply: %d %q want %q", r.status, r.loc, want)
 	}
+	afterApprove := c.get(pageOf(r.loc)).body
+	if got, want := cardIDs(afterApprove), []string{strconvI(r3), strconvI(r2), strconvI(r1)}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("after approve order %v, want %v", got, want)
+	}
+	mustHave(t, replyCardHTML(t, afterApprove, r3), "Open on X to post", `target="_blank"`)
 
 	// Approved replies also list newest first.
 	e.approveNow(r1)

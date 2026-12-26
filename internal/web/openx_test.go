@@ -120,6 +120,7 @@ func TestReplyFlashOpened(t *testing.T) {
 	mustHave(t, b, `id="rflash"`, "Opened on X at", "Pressed Post on X? Mark it posted here.",
 		`href="/queue?status=approved&amp;kind=reply&amp;mark=`+strconvI(id)+`#d`+strconvI(id)+`">`)
 	mustLack(t, b, "Approved. Open on X to post it.")
+	mustHave(t, replyCardHTML(t, b, id), "Opened on X at", "Mark posted", "Open on X again", "Put back in queue")
 }
 
 // The JS is served and carries the handler; live.js no longer treats a
