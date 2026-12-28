@@ -106,7 +106,16 @@
       var same = el.querySelectorAll(a.tagName);
       path = [a.tagName, Array.prototype.indexOf.call(same, a)];
     }
+    // The day scroller is inside the swapped region. Copy its horizontal
+    // position across so a live refresh does not jump back to midnight.
+    // xpost.js then keeps that place from the tab's saved minute.
+    var prev = el.querySelector('[data-day-scroller]');
+    var left = prev ? prev.scrollLeft : null;
     el.replaceWith(fresh);
+    if (left != null) {
+      var n = fresh.querySelector('[data-day-scroller]');
+      if (n) n.scrollLeft = left;
+    }
     if (path) { var t = fresh.querySelectorAll(path[0])[path[1]]; if (t && t.focus) t.focus({preventScroll: true}); }
   }
   // Scroll stays put: the first card or block still on screen keeps its

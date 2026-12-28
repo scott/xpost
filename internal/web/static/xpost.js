@@ -377,3 +377,366 @@ document.querySelectorAll('[data-topics]').forEach(function (fs) {
     close(d);
   });
 })();
+
+// Full-day schedule scroller. The minute being viewed is remembered in
+// sessionStorage, which belongs to this tab only: a new tab starts centered
+// on now (today) or noon (any other day). After the owner scrolls, nothing
+// recenters that view, including a live refresh. Return to now is explicit.
+(function () {
+  var KEY = 'xpost.dayView', POSTS = 'xpost.dayPosts';
+  var ignore = 0, drag = null, boots = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function scroller() { return document.querySelector('[data-day-scroller]'); }
+  function visible(sc) { return sc.getClientRects().length > 0 && sc.clientWidth > 40; }
+  function load(key) { try { return JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (e) { return null; } }
+  function save(key, v) { try { sessionStorage.setItem(key, JSON.stringify(v)); } catch (e) {} }
+  function hold() { ignore++; setTimeout(function () { ignore = Math.max(0, ignore - 1); }, 120); }
+  function nowUnix(sc) {
+    var server = +sc.getAttribute('data-now-unix'), client = Date.now() / 1000;
+    if (boots) {
+      var b = boots.get(sc);
+      if (!b) { b = {server: server, client: client}; boots.set(sc, b); }
+      return b.server + (Date.now() / 1000 - b.client);
+    }
+    return server;
+  }
+  function nowMin(sc) {
+    var span = +sc.getAttribute('data-span');
+    var min = (nowUnix(sc) - +sc.getAttribute('data-start')) / 60;
+    if (min < 0) min = 0;
+    if (min > span) min = span;
+    return min;
+  }
+  function targetLeft(sc, min) {
+    var span = +sc.getAttribute('data-span');
+    if (min < 0) min = 0;
+    if (min > span) min = span;
+    var x = min * +sc.getAttribute('data-px-num') / +sc.getAttribute('data-px-den');
+    var max = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    var left = x - sc.clientWidth / 2;
+    if (left < 0) left = 0;
+    if (left > max) left = max;
+    return left;
+  }
+  function center(sc, min) { sc.scrollLeft = targetLeft(sc, min); }
+  function viewedMin(sc) {
+    var span = +sc.getAttribute('data-span');
+    var mid = sc.scrollLeft + sc.clientWidth / 2;
+    var min = Math.round(mid * +sc.getAttribute('data-px-den') / +sc.getAttribute('data-px-num'));
+    if (min < 0) min = 0;
+    if (min > span) min = span;
+    return min;
+  }
+  var civils = {};
+  function civilFmt(zone) {
+    if (!civils[zone]) {
+      try {
+        civils[zone] = new Intl.DateTimeFormat('en-US', {
+          timeZone: zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset'
+        });
+      } catch (e) { return null; }
+    }
+    return civils[zone];
+  }
+  // civil is the wall clock at an instant in the owner's zone: minutes from
+  // local midnight (0-1439) and the UTC offset in minutes. The two 1:30s on
+  // a fall-back day share hm and differ in off.
+  function civil(unix, zone) {
+    var fmt = civilFmt(zone);
+    if (!fmt) return {hm: 0, off: 0};
+    var hour = 0, minute = 0, name = '', parts;
+    try { parts = fmt.formatToParts(new Date(unix * 1000)); } catch (e) { return {hm: 0, off: 0}; }
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].type === 'hour') hour = +parts[i].value;
+      else if (parts[i].type === 'minute') minute = +parts[i].value;
+      else if (parts[i].type === 'timeZoneName') name = parts[i].value;
+    }
+    if (hour === 24) hour = 0;
+    var off = 0, m = /GMT([+-])(\d+)(?::(\d+))?/.exec(name);
+    if (m) off = (m[1] === '-' ? -1 : 1) * ((+m[2]) * 60 + (+m[3] || 0));
+    return {hm: hour * 60 + minute, off: off};
+  }
+  function wallFromElapsed(sc, elapsed) {
+    var unix = +sc.getAttribute('data-start') + elapsed * 60;
+    var zone = sc.getAttribute('data-zone');
+    var w = civil(unix, zone);
+    var prev = civil(unix - 3600, zone);
+    return {wall: w.hm, fold: (w.hm === prev.hm && w.off !== prev.off) ? 1 : 0};
+  }
+  // Date changes keep the displayed clock, not the elapsed minute. A fall-back
+  // noon is 13 hours after midnight; carrying that elapsed minute onto a
+  // normal day would open 1 PM. fold keeps the second copy of a repeated hour
+  // when the day in between shows that clock only once.
+  function remember(sc, elapsed) {
+    var w = wallFromElapsed(sc, elapsed);
+    var prev = load(KEY);
+    if (w.fold === 0 && prev && prev.wall === w.wall && prev.fold) {
+      var unix = +sc.getAttribute('data-start') + elapsed * 60;
+      var zone = sc.getAttribute('data-zone');
+      var nxt = civil(unix + 3600, zone), earlier = civil(unix - 3600, zone);
+      var ambiguous = (nxt.hm === w.wall && nxt.off !== w.off) || (earlier.hm === w.wall && earlier.off !== w.off);
+      if (!ambiguous) w.fold = prev.fold;
+    }
+    save(KEY, {wall: w.wall, fold: w.fold, date: sc.getAttribute('data-date'), elapsed: elapsed});
+  }
+  function resolveWall(sc, wall, fold) {
+    var start = +sc.getAttribute('data-start');
+    var span = +sc.getAttribute('data-span');
+    var zone = sc.getAttribute('data-zone');
+    var best = 0, bestDist = 1e9, matches = [], seen = {};
+    for (var m = 0; m <= span; m++) {
+      var w = civil(start + m * 60, zone);
+      var f = seen[w.hm] ? 1 : 0;
+      seen[w.hm] = 1;
+      var dist = Math.abs(w.hm - wall);
+      if (dist < bestDist || dist === bestDist) { bestDist = dist; best = m; }
+      if (w.hm === wall) matches.push({m: m, fold: f});
+    }
+    var pick = null;
+    for (var i = 0; i < matches.length; i++) if (matches[i].fold === (fold || 0)) pick = matches[i];
+    if (!pick && matches.length) pick = matches[0];
+    return pick ? pick.m : best;
+  }
+  function clearParam(name) {
+    try {
+      var u = new URL(location.href);
+      if (!u.searchParams.has(name)) return;
+      u.searchParams.delete(name);
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    } catch (e) {}
+  }
+  function focusURL(id) {
+    var kind = '';
+    try { kind = new URLSearchParams(location.search).get('kind') || ''; } catch (e) {}
+    var q = 'focus=' + id;
+    if (kind) q += '&kind=' + encodeURIComponent(kind);
+    return '/schedule?' + q;
+  }
+  function barOf(sc) { return sc.parentNode ? sc.parentNode.querySelector('[data-day-bar]') : null; }
+  function syncThumb(sc) {
+    var bar = barOf(sc), thumb = bar && bar.querySelector('[data-day-thumb]');
+    if (!thumb || !visible(sc)) return;
+    var w = bar.getBoundingClientRect().width;
+    if (w < 1) return;
+    bar.setAttribute('viewBox', '0 0 ' + w.toFixed(2) + ' 18');
+    var sw = sc.scrollWidth, cw = sc.clientWidth;
+    var tw = Math.max(64, sw > 0 ? w * cw / sw : w);
+    if (tw > w) tw = w;
+    var max = Math.max(0, sw - cw);
+    var x = max <= 0 ? 0 : (sc.scrollLeft / max) * (w - tw);
+    thumb.setAttribute('x', x.toFixed(2));
+    thumb.setAttribute('width', tw.toFixed(2));
+  }
+  function label(sc) {
+    var b = document.querySelector('[data-day-act]');
+    if (!b || b.tagName === 'A' || sc.getAttribute('data-today') !== '1') return;
+    var demo = sc.getAttribute('data-demo') === '1';
+    if (Math.abs(sc.scrollLeft - targetLeft(sc, nowMin(sc))) < 2) {
+      b.textContent = demo ? 'At example now' : 'At now';
+      b.disabled = true;
+      b.classList.remove('backnow');
+    } else {
+      b.textContent = 'Return to now';
+      b.disabled = false;
+      b.classList.add('backnow');
+    }
+  }
+  function placeNow(sc) {
+    var g = sc.querySelector('[data-now-line]');
+    if (g) {
+      var x = (nowUnix(sc) - +sc.getAttribute('data-start')) / 60 * +sc.getAttribute('data-px-num') / +sc.getAttribute('data-px-den');
+      g.setAttribute('transform', 'translate(' + x.toFixed(1) + ' 0)');
+    }
+    var text = document.querySelector('[data-now-text]');
+    var zone = sc.getAttribute('data-zone');
+    if (!text || !zone || !window.Intl || !window.Intl.DateTimeFormat) return;
+    try {
+      var fmt = new Intl.DateTimeFormat('en-US', {timeZone: zone, hour: 'numeric', minute: '2-digit'});
+      var prefix = sc.getAttribute('data-demo') === '1' ? 'Example now ' : 'Now ';
+      text.textContent = prefix + fmt.format(new Date(nowUnix(sc) * 1000));
+    } catch (e) {}
+  }
+  function offscreen(sc, x) {
+    return x < sc.scrollLeft + 12 || x > sc.scrollLeft + sc.clientWidth - 12;
+  }
+  function notePosts(sc, fromLive) {
+    var date = sc.getAttribute('data-date');
+    var prev = load(POSTS);
+    var cur = {}, moved = null;
+    var nodes = sc.querySelectorAll('[data-post]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i], id = el.getAttribute('data-post'), min = +el.getAttribute('data-min');
+      cur[id] = min;
+      if (!prev || prev.date !== date || !prev.posts || !(id in prev.posts) || prev.posts[id] === min) continue;
+      if (offscreen(sc, +el.getAttribute('data-x'))) moved = {id: id, was: prev.posts[id]};
+    }
+    if (!moved && fromLive && prev && prev.date === date && prev.posts) {
+      for (var pid in prev.posts) {
+        if (!(pid in cur)) { moved = {id: pid, gone: true}; break; }
+      }
+    }
+    if (moved && !moved.gone) cur[moved.id] = moved.was;
+    save(POSTS, {date: date, posts: cur});
+    var btn = document.querySelector('[data-show-moved]');
+    if (!btn) return;
+    if (moved) { btn.hidden = false; btn.setAttribute('data-moved-id', moved.id); }
+    else if (!btn.getAttribute('data-moved-id')) { btn.hidden = true; }
+  }
+  // A reschedule redirect names the post. Show the control when it left this
+  // day or sits outside the view the owner already had. An on-screen move
+  // stays put and the control stays hidden.
+  function armMoved(sc) {
+    var btn = document.querySelector('[data-show-moved]');
+    if (!btn) return;
+    var id = '';
+    try { id = new URLSearchParams(location.search).get('moved') || ''; } catch (e) {}
+    if (!/^\d+$/.test(id)) id = btn.getAttribute('data-moved-id') || '';
+    if (!/^\d+$/.test(id)) return;
+    btn.setAttribute('data-moved-id', id);
+    var el = sc.querySelector('[data-post="' + id + '"]');
+    if (!el || offscreen(sc, +el.getAttribute('data-x'))) btn.hidden = false;
+    else { btn.hidden = true; clearParam('moved'); }
+  }
+  function openAt(sc) {
+    if (sc.getAttribute('data-focus') === '1' && sc.getAttribute('data-focus-min') !== null) {
+      var fm = +sc.getAttribute('data-focus-min');
+      hold();
+      center(sc, fm);
+      remember(sc, fm);
+      clearParam('focus');
+      return;
+    }
+    var st = load(KEY), min;
+    if (st && st.now) min = sc.getAttribute('data-today') === '1' ? nowMin(sc) : +sc.getAttribute('data-noon');
+    else if (st && st.date === sc.getAttribute('data-date') && typeof st.elapsed === 'number' && isFinite(st.elapsed)) min = st.elapsed;
+    else if (st && typeof st.wall === 'number' && isFinite(st.wall)) min = resolveWall(sc, st.wall, st.fold || 0);
+    else if (sc.getAttribute('data-today') === '1') min = nowMin(sc);
+    else min = +sc.getAttribute('data-noon');
+    hold();
+    center(sc, min);
+    remember(sc, min);
+  }
+  function apply(sc, fromLive) {
+    if (!sc || sc.getAttribute('data-day-ready') === '1' || !visible(sc)) return;
+    sc.setAttribute('data-day-ready', '1');
+    sc.addEventListener('scroll', function () {
+      syncThumb(sc);
+      if (ignore || !visible(sc)) return;
+      remember(sc, viewedMin(sc));
+      label(sc);
+    });
+    sc.addEventListener('keydown', function (e) {
+      var step = +sc.getAttribute('data-px-num') || 64;
+      var page = Math.max(step * 4, sc.clientWidth * 0.8);
+      var delta = 0;
+      if (e.key === 'ArrowRight') delta = e.shiftKey ? page : step;
+      else if (e.key === 'ArrowLeft') delta = e.shiftKey ? -page : -step;
+      else if (e.key === 'PageDown') delta = page;
+      else if (e.key === 'PageUp') delta = -page;
+      else if (e.key === 'Home') { sc.scrollLeft = 0; e.preventDefault(); return; }
+      else if (e.key === 'End') { sc.scrollLeft = sc.scrollWidth; e.preventDefault(); return; }
+      else return;
+      sc.scrollLeft += delta;
+      e.preventDefault();
+    });
+    var bar = barOf(sc);
+    if (bar) {
+      bar.addEventListener('pointerdown', function (e) {
+        var thumb = bar.querySelector('[data-day-thumb]');
+        var r = bar.getBoundingClientRect();
+        var x = e.clientX - r.left;
+        var tx = +thumb.getAttribute('x'), tw = +thumb.getAttribute('width');
+        if (x < tx || x > tx + tw) {
+          var span = Math.max(1, r.width - tw);
+          sc.scrollLeft = ((x - tw / 2) / span) * Math.max(0, sc.scrollWidth - sc.clientWidth);
+          tx = +thumb.getAttribute('x');
+        }
+        drag = {dx: x - tx};
+        if (bar.setPointerCapture) bar.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      bar.addEventListener('pointermove', function (e) {
+        if (!drag) return;
+        var thumb = bar.querySelector('[data-day-thumb]');
+        var r = bar.getBoundingClientRect();
+        var tw = +thumb.getAttribute('width');
+        var x = e.clientX - r.left - drag.dx;
+        var span = Math.max(1, r.width - tw);
+        if (x < 0) x = 0;
+        if (x > r.width - tw) x = r.width - tw;
+        sc.scrollLeft = (x / span) * Math.max(0, sc.scrollWidth - sc.clientWidth);
+      });
+      bar.addEventListener('pointerup', function () { drag = null; });
+      bar.addEventListener('pointercancel', function () { drag = null; });
+    }
+    openAt(sc);
+    notePosts(sc, fromLive);
+    armMoved(sc);
+    placeNow(sc);
+    syncThumb(sc);
+    label(sc);
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest) return;
+    var moved = e.target.closest('[data-show-moved]');
+    if (moved) {
+      var sc = scroller();
+      var id = moved.getAttribute('data-moved-id') || '';
+      var el = sc && /^\d+$/.test(id) ? sc.querySelector('[data-post="' + id + '"]') : null;
+      if (!el) {
+        if (/^\d+$/.test(id)) location.href = focusURL(id);
+        return;
+      }
+      var min = +el.getAttribute('data-min');
+      hold();
+      center(sc, min);
+      remember(sc, min);
+      var posts = load(POSTS);
+      if (posts && posts.posts) { posts.posts[id] = min; save(POSTS, posts); }
+      moved.hidden = true;
+      clearParam('moved');
+      label(sc);
+      syncThumb(sc);
+      return;
+    }
+    var act = e.target.closest('[data-day-act]');
+    if (!act) return;
+    var sc2 = scroller();
+    if (!sc2) return;
+    if (act.tagName === 'A') { save(KEY, {now: true}); return; }
+    e.preventDefault();
+    if (sc2.getAttribute('data-today') !== '1') return;
+    var m = nowMin(sc2);
+    hold();
+    center(sc2, m);
+    remember(sc2, m);
+    label(sc2);
+    syncThumb(sc2);
+  });
+  window.addEventListener('resize', function () {
+    var sc = scroller();
+    if (!sc || !visible(sc)) return;
+    if (sc.getAttribute('data-day-ready') !== '1') { apply(sc, false); return; }
+    var st = load(KEY);
+    var again = null;
+    if (st && st.date === sc.getAttribute('data-date') && typeof st.elapsed === 'number') again = st.elapsed;
+    else if (st && typeof st.wall === 'number') again = resolveWall(sc, st.wall, st.fold || 0);
+    if (again === null) return;
+    hold();
+    center(sc, again);
+    syncThumb(sc);
+    label(sc);
+  });
+  setInterval(function () {
+    var sc = scroller();
+    if (!sc || sc.getAttribute('data-day-ready') !== '1') return;
+    placeNow(sc);
+    label(sc);
+  }, 30000);
+  function boot() {
+    apply(scroller(), false);
+    var root = document.getElementById('main') || document.body;
+    if (window.MutationObserver) new MutationObserver(function () { apply(scroller(), true); }).observe(root, {childList: true, subtree: true});
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
