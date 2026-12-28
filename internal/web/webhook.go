@@ -90,6 +90,7 @@ type webhookRewrite struct {
 	Parts     []webhookPart   `json:"parts,omitempty"`
 	Post      *webhookPost    `json:"post,omitempty"`
 	Reply     *webhookReply   `json:"reply,omitempty"`
+	DocTitle  string          `json:"doc_title,omitempty"`
 	Note      string          `json:"note"`
 	ExpiresAt string          `json:"expires_at"`
 	Callback  webhookCallback `json:"callback"`
@@ -121,6 +122,12 @@ func (s *Server) rewritePayload(ctx context.Context, d *store.Draft, req *store.
 	}
 	for _, pt := range d.Parts {
 		p.Parts = append(p.Parts, webhookPart{Text: pt.Text, Images: len(pt.Media)})
+	}
+	if d.IsLinkedIn() {
+		p.Kind = store.KindLinkedIn
+		if d.LI != nil {
+			p.DocTitle = d.LI.DocTitle
+		}
 	}
 	if rp := d.Reply; rp != nil {
 		p.Kind = store.KindReply

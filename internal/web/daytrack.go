@@ -49,6 +49,15 @@ func dayLabelPx(s string) int { return len([]rune(s)) * dayRunePx }
 // conflictNote is the warning drawn beside a conflict chip. width is that
 // text, including the Move link, so the row reserves it.
 func conflictNote(it *schedItem) (text, link string, width int) {
+	if it.LI && it.GapNote != "" {
+		text = it.GapNote
+		width = dayLabelPx(text)
+		if it.MoveHref != "" {
+			link = "Move to " + it.MoveShrt
+			width += dayLabelPx(" " + link)
+		}
+		return text, link, width
+	}
 	text = fmt.Sprintf("%d min %s %s. Needs %d.", it.GapMin, it.GapRel, it.GapRef, schedWin)
 	width = dayLabelPx(text)
 	if it.MoveHref != "" {
@@ -104,12 +113,15 @@ type dayNote struct {
 
 type dayBracket struct{ X1, X2, Y1, Y2 int }
 
+type dayGap struct{ X1, X2, Y int }
+
 type dayLane struct {
 	Acct       store.Account
 	Rows, H, Y int
 	Cards      []dayCard
 	Notes      []dayNote
 	Brackets   []dayBracket
+	Gaps       []dayGap
 }
 
 type dayView struct {
@@ -289,7 +301,7 @@ func layoutLane(day *schedDay, a store.Account, start time.Time) dayLane {
 			WinY: dayWinY(r), WinW: dayWinW, ChipX: chipX, ChipY: chipY, ChipW: cw,
 			TextX: chipX + 8, TextY: chipY + 19,
 			Cls: it.Cls, Fill: it.Fill, Href: fmt.Sprintf("/drafts/%d", it.ID),
-			Label: label, Title: "@" + it.Acct + " " + it.Time + " " + it.Status + ": " + it.Preview,
+			Label: label, Title: schedAcct(it.Acct, "") + " " + it.Time + " " + it.Status + ": " + it.Preview,
 			Clip: fmt.Sprintf("dcp%d", it.ID),
 		}
 		lane.Cards = append(lane.Cards, card)
@@ -344,6 +356,27 @@ func layoutLane(day *schedDay, a store.Account, start time.Time) dayLane {
 	}
 	lane.Rows = n
 	lane.H = dayLaneH(n)
+	if a.Network == store.NetworkLinkedIn {
+		var xs []int
+		for _, it := range mine {
+			if it.Conflict {
+				xs = append(xs, xOf[it.ID])
+			}
+		}
+		if len(xs) >= 2 {
+			x1, x2 := xs[0], xs[0]
+			for _, x := range xs[1:] {
+				if x < x1 {
+					x1 = x
+				}
+				if x > x2 {
+					x2 = x
+				}
+			}
+			lane.Gaps = append(lane.Gaps, dayGap{X1: x1, X2: x2 + dayWinW, Y: lane.H - 8})
+			lane.H += 48
+		}
+	}
 	return lane
 }
 
@@ -360,5 +393,8 @@ func shiftLane(lane *dayLane, dy int) {
 	for i := range lane.Brackets {
 		lane.Brackets[i].Y1 += dy
 		lane.Brackets[i].Y2 += dy
+	}
+	for i := range lane.Gaps {
+		lane.Gaps[i].Y += dy
 	}
 }

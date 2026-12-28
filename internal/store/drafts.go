@@ -53,6 +53,7 @@ func (p Part) Count() weight.Result { return weight.Count(p.Text) }
 type Draft struct {
 	ID             int64
 	Kind           string // KindX or KindBlog
+	Network        string // copied from the account at creation
 	Account        string // an X handle, or a blog's destination ("blog:<id>")
 	Status         string
 	ProposedAt     time.Time
@@ -75,6 +76,7 @@ type Draft struct {
 	PromoOffset    *int      // minutes after the blog's publish time; nil is a fixed time
 	PromoReturned  bool      // sent back to pending because the blog was not live
 	Reply          *Reply    // set on replies (X drafts posted by hand on x.com)
+	LI             *LinkedInPost
 }
 
 // IsPromo reports whether the draft is an X post promoting a blog post.
@@ -123,9 +125,10 @@ type PartIn struct {
 
 // MediaIn names an image by ref (agents) or id (owner edits) with alt text.
 type MediaIn struct {
-	Ref string
-	ID  int64
-	Alt string
+	Ref   string
+	ID    int64
+	Alt   string
+	Title string // LinkedIn PDF document title, when sent on the media item
 }
 
 // NewDraft is an agent's proposal.
@@ -211,6 +214,9 @@ func (s *Store) CreateDraft(ctx context.Context, tok *AgentToken, nd NewDraft) (
 	if !s.accountExists(ctx, nd.Account) {
 		return nil, false, badInput("unknown account " + nd.Account)
 	}
+	if net, err := s.AccountNetwork(ctx, nd.Account); err == nil && net == NetworkLinkedIn {
+		return nil, false, badInput(`this account is LinkedIn: send kind "linkedin"`)
+	}
 	if nd.Reply != nil {
 		// A reply has no time: it posts by hand on X after approval. Its
 		// working time is when it arrived (it orders the queue).
@@ -274,8 +280,12 @@ func (s *Store) CreateDraft(ctx context.Context, tok *AgentToken, nd NewDraft) (
 			offset = *nd.PromoOffset
 		}
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(account, status, proposed_at, scheduled_at, note, token_id, source, idempotency_key, created_at, updated_at, promotes, promo_offset)
-		VALUES (?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, nd.Account, when, when, note, tok.ID, tok.Name, nd.IdempotencyKey, now, now, promotes, offset)
+	var network string
+	if err := tx.QueryRowContext(ctx, `SELECT network FROM accounts WHERE handle = ?`, nd.Account).Scan(&network); err != nil || network == "" {
+		network = NetworkX
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(account, network, status, proposed_at, scheduled_at, note, token_id, source, idempotency_key, created_at, updated_at, promotes, promo_offset)
+		VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, nd.Account, network, when, when, note, tok.ID, tok.Name, nd.IdempotencyKey, now, now, promotes, offset)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") && nd.IdempotencyKey != "" {
 			tx.Rollback()
@@ -364,13 +374,13 @@ func (s *Store) AgentDeleteDraft(ctx context.Context, tok *AgentToken, id int64)
 
 // ---- Reading ----
 
-const draftCols = `id, kind, account, status, proposed_at, scheduled_at, note, reject_reason, error, COALESCE(token_id, 0), source, idempotency_key, version, created_at, updated_at, approved_at, lease_until, attempts, COALESCE(promotes, 0), promo_offset, promo_returned`
+const draftCols = `id, kind, network, account, status, proposed_at, scheduled_at, note, reject_reason, error, COALESCE(token_id, 0), source, idempotency_key, version, created_at, updated_at, approved_at, lease_until, attempts, COALESCE(promotes, 0), promo_offset, promo_returned`
 
 func scanDraft(r scanner) (*Draft, error) {
 	var d Draft
 	var prop, created, updated, lease int64
 	var sched, appr, off sql.NullInt64
-	if err := r.Scan(&d.ID, &d.Kind, &d.Account, &d.Status, &prop, &sched, &d.Note, &d.RejectReason, &d.Error, &d.TokenID, &d.Source, &d.IdempotencyKey, &d.Version, &created, &updated, &appr, &lease, &d.Attempts,
+	if err := r.Scan(&d.ID, &d.Kind, &d.Network, &d.Account, &d.Status, &prop, &sched, &d.Note, &d.RejectReason, &d.Error, &d.TokenID, &d.Source, &d.IdempotencyKey, &d.Version, &created, &updated, &appr, &lease, &d.Attempts,
 		&d.Promotes, &off, &d.PromoReturned); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -403,7 +413,10 @@ func (s *Store) Draft(ctx context.Context, id int64) (*Draft, error) {
 	if err := s.loadParts(ctx, d); err != nil {
 		return d, err
 	}
-	return d, s.loadReply(ctx, d)
+	if err := s.loadReply(ctx, d); err != nil {
+		return d, err
+	}
+	return d, s.loadLinkedIn(ctx, d)
 }
 
 func (s *Store) loadParts(ctx context.Context, d *Draft) error {
@@ -508,12 +521,18 @@ func (s *Store) Queue(ctx context.Context, f Filter) ([]*Draft, error) {
 	if s.NoBlogs {
 		q += ` AND kind != 'blog'`
 	}
+	// LinkedIn drafts stay out of the queue while the feature flag is off.
+	if !s.LinkedIn {
+		q += ` AND network != 'linkedin'`
+	}
 	switch f.Kind {
 	case "":
 	case KindReply:
-		q += ` AND kind = 'x' AND ` + isReplySQL
+		q += ` AND kind = 'x' AND network = 'x' AND ` + isReplySQL
 	case KindX:
-		q += ` AND kind = 'x' AND ` + notReply
+		q += ` AND kind = 'x' AND network = 'x' AND ` + notReply
+	case KindLinkedIn:
+		q += ` AND network = 'linkedin'`
 	default:
 		q += ` AND kind = ?`
 		args = append(args, f.Kind)
@@ -545,7 +564,11 @@ type Counts struct {
 // and kind narrow the status tallies ("" for all).
 func (s *Store) QueueCounts(ctx context.Context, account, kind string) (Counts, error) {
 	c := Counts{ByStatus: map[string]int{}, PendingByAccount: map[string]int{}, PendingByKind: map[string]int{}}
-	rows, err := s.DB.QueryContext(ctx, `SELECT account, CASE WHEN kind = 'x' AND `+isReplySQL+` THEN 'reply' ELSE kind END AS k, status, COUNT(*) FROM drafts GROUP BY account, k, status`)
+	where := ``
+	if !s.LinkedIn {
+		where = ` WHERE network != 'linkedin'`
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT account, CASE WHEN network = 'linkedin' THEN 'linkedin' WHEN kind = 'x' AND network = 'x' AND `+isReplySQL+` THEN 'reply' ELSE kind END AS k, status, COUNT(*) FROM drafts`+where+` GROUP BY account, k, status`)
 	if err != nil {
 		return c, err
 	}
@@ -582,9 +605,12 @@ func (s *Store) QueueCounts(ctx context.Context, account, kind string) (Counts, 
 // posts.
 func (s *Store) PendingCount(ctx context.Context) int {
 	var n int
-	q := `SELECT COUNT(*) FROM drafts WHERE status = 'pending' OR (kind = 'blog' AND status = 'failed')`
+	q := `SELECT COUNT(*) FROM drafts WHERE (status = 'pending' OR (kind = 'blog' AND status = 'failed'))`
 	if s.NoBlogs {
-		q = `SELECT COUNT(*) FROM drafts WHERE status = 'pending' AND kind != 'blog'`
+		q += ` AND kind != 'blog'`
+	}
+	if !s.LinkedIn {
+		q += ` AND network != 'linkedin'`
 	}
 	s.DB.QueryRowContext(ctx, q).Scan(&n)
 	return n
@@ -594,7 +620,7 @@ func (s *Store) PendingCount(ctx context.Context) int {
 // [from, to). Replies have no time and never post through the API, so
 // they are not on the Schedule and not in the spend estimate.
 func (s *Store) Between(ctx context.Context, from, to time.Time) ([]*Draft, error) {
-	return s.draftsByQuery(ctx, `SELECT id FROM drafts WHERE kind = 'x' AND `+notReply+` AND status != 'rejected' AND scheduled_at >= ? AND scheduled_at < ? ORDER BY scheduled_at, id`, from.Unix(), to.Unix())
+	return s.draftsByQuery(ctx, `SELECT id FROM drafts WHERE kind = 'x' AND network = 'x' AND `+notReply+` AND status != 'rejected' AND scheduled_at >= ? AND scheduled_at < ? ORDER BY scheduled_at, id`, from.Unix(), to.Unix())
 }
 
 // BlogsBetween lists blog posts (not rejected) whose publish time is in

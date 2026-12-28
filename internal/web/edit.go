@@ -236,7 +236,7 @@ func (s *Server) editSubmit(w http.ResponseWriter, r *http.Request, u *store.Use
 	msg := ""
 	// New images first, so they survive any op.
 	for i := range parts {
-		files, err := readUpload(r, fmt.Sprintf("add_%d", i))
+		files, err := s.readUpload(r, fmt.Sprintf("add_%d", i))
 		if err != nil {
 			s.internalError(w, err)
 			return

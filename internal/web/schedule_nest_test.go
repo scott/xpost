@@ -73,7 +73,8 @@ func assertScheduleNesting(t *testing.T, body, onChip string) {
 			t.Errorf("day row escaped the week grid (%s)", chain(d))
 		}
 	}
-	if !strings.Contains(textOf(wkh), "Two lanes per day:") || !inside(oneEl(t, wkh, "desktop legend", byClass("div", "lgd")), byClass("div", "wkh")) {
+	head := textOf(wkh)
+	if (!strings.Contains(head, "Two lanes per day:") && !strings.Contains(head, "One lane per account:")) || !inside(oneEl(t, wkh, "desktop legend", byClass("div", "lgd")), byClass("div", "wkh")) {
 		t.Fatalf("week header lost its legend or lane note (%s)", chain(wkh))
 	}
 
@@ -140,6 +141,10 @@ func assertScheduleNesting(t *testing.T, body, onChip string) {
 				if !strings.Contains(attr(c, "href"), "kind=x") {
 					t.Errorf("X chip href %q", attr(c, "href"))
 				}
+			case "LinkedIn":
+				if !strings.Contains(attr(c, "href"), "kind=linkedin") {
+					t.Errorf("LinkedIn chip href %q", attr(c, "href"))
+				}
 			case "Blog":
 				if !strings.Contains(attr(c, "href"), "kind=blog") {
 					t.Errorf("Blog chip href %q", attr(c, "href"))
@@ -150,8 +155,9 @@ func assertScheduleNesting(t *testing.T, body, onChip string) {
 				}
 			}
 		}
-		if strings.Join(labels, ",") != "All,X,Blog" {
-			t.Errorf("kind chips %q, want All, X, Blog", labels)
+		got := strings.Join(labels, ",")
+		if got != "All,X,Blog" && got != "All,X,LinkedIn" && got != "All,X,LinkedIn,Blog" {
+			t.Errorf("kind chips %q, want All, X, Blog or with LinkedIn", labels)
 		}
 		if on != onChip {
 			t.Errorf("current kind chip %q, want %q", on, onChip)

@@ -31,7 +31,12 @@ type XPoster struct {
 }
 
 // Ready reports whether account has a usable X connection.
+// A LinkedIn account (or any non-X account) is refused here so the X
+// dispatcher cannot claim it even if a query forgot the network filter.
 func (p *XPoster) Ready(ctx context.Context, account string) error {
+	if net, err := p.M.Store.AccountNetwork(ctx, account); err != nil || net != store.NetworkX {
+		return ErrNotConnected
+	}
 	c, err := p.M.Store.XConnection(ctx, account)
 	if err != nil {
 		return ErrNotConnected
@@ -56,6 +61,9 @@ func (p *XPoster) Post(ctx context.Context, r poster.Request) (poster.Result, er
 	}
 	if r.ReplyTo != "" && !digits(r.ReplyTo) {
 		return poster.Result{}, &poster.Error{Kind: poster.Refused, Msg: "invalid reply target"}
+	}
+	if net, nerr := p.M.Store.AccountNetwork(ctx, r.Account); nerr != nil || net != store.NetworkX {
+		return poster.Result{}, &poster.Error{Kind: poster.NotSent, Msg: "not an X account"}
 	}
 	conn, err := p.M.Store.XConnection(ctx, r.Account)
 	if err != nil {

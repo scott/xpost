@@ -70,6 +70,14 @@ type Store struct {
 	// no blogs are listed, and blog drafts are left out of the queue, its
 	// counts and the schedule. Rows already stored are kept, untouched.
 	NoBlogs bool
+	// PDFMaxBytes overrides the 25 MB PDF cap when set (XPOST_PDF_MAX_BYTES).
+	PDFMaxBytes int
+	// LinkedIn includes LinkedIn drafts in the queue, its counts and the
+	// schedule. Off (the default) leaves those rows stored but hidden.
+	LinkedIn bool
+	// BannedEnv is the server-wide banned-term list (XPOST_BANNED_TERMS).
+	// It is merged with each LinkedIn account's own list at lint time.
+	BannedEnv []string
 }
 
 // New returns a Store using the real clock.
@@ -281,21 +289,23 @@ func (s *Store) SetCapCents(ctx context.Context, u *User, cents int64) error {
 
 // ---- Accounts ----
 
-// Account is an X account drafts may target.
+// Account is an X account or a personal LinkedIn account drafts may target.
 type Account struct {
-	Handle    string
-	Initials  string
-	Color     string // CSS class
-	Paused    bool
-	XStatus   string // "" (not connected), XConnected or XReconnect
-	XUsername string // the X account the tokens belong to
+	Handle            string
+	Initials          string
+	Color             string // CSS class
+	Paused            bool
+	XStatus           string // "" (not connected), XConnected or XReconnect
+	XUsername         string // the X account the tokens belong to
+	Network           string // NetworkX, NetworkLinkedIn or NetworkBlog
+	MinSpacingMinutes int
 }
 
 // Accounts lists the configured X accounts in display order (blog
 // destinations share the table but are listed by Blogs).
 func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT a.handle, a.initials, a.color, a.paused, COALESCE(x.status, ''), COALESCE(x.x_username, '')
-		FROM accounts a LEFT JOIN x_connections x ON x.account = a.handle WHERE a.kind = 'x' ORDER BY a.position`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.handle, a.initials, a.color, a.paused, COALESCE(x.status, ''), COALESCE(x.x_username, ''), a.network, a.min_spacing_minutes
+		FROM accounts a LEFT JOIN x_connections x ON x.account = a.handle WHERE a.kind = 'x' AND a.network = 'x' ORDER BY a.position`)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +314,7 @@ func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 	for rows.Next() {
 		var a Account
 		var p int
-		if err := rows.Scan(&a.Handle, &a.Initials, &a.Color, &p, &a.XStatus, &a.XUsername); err != nil {
+		if err := rows.Scan(&a.Handle, &a.Initials, &a.Color, &p, &a.XStatus, &a.XUsername, &a.Network, &a.MinSpacingMinutes); err != nil {
 			return nil, err
 		}
 		a.Paused = p == 1
@@ -343,7 +353,7 @@ func (s *Store) AddAccount(ctx context.Context, handle string) (Account, error) 
 	if n > 0 {
 		return Account{}, ErrAccountExists
 	}
-	tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0), (SELECT COUNT(*) FROM accounts WHERE kind = 'x') FROM accounts`).Scan(&pos, &xs)
+	tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0), (SELECT COUNT(*) FROM accounts WHERE kind = 'x' AND network = 'x') FROM accounts`).Scan(&pos, &xs)
 	a := Account{Handle: h, Initials: handleInitials(h), Color: accountColors[xs%len(accountColors)]}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(handle, initials, color, position) VALUES (?, ?, ?, ?)`, a.Handle, a.Initials, a.Color, pos+1); err != nil {
 		return Account{}, err
@@ -373,6 +383,6 @@ func handleInitials(h string) string {
 // accountExists reports whether handle is an X account.
 func (s *Store) accountExists(ctx context.Context, handle string) bool {
 	var n int
-	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE handle = ? AND kind = 'x'`, handle).Scan(&n)
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE handle = ? AND kind = 'x' AND network = 'x'`, handle).Scan(&n)
 	return n == 1
 }

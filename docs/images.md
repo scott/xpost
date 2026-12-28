@@ -7,7 +7,9 @@ Posts and thread parts can carry up to 4 images, or 1 GIF, with alt text.
 - Agents upload with `POST /api/v1/media` and attach the returned ref (their
   own uploads only) to a part, with optional alt text up to 1000 characters.
 - The type is sniffed from the bytes, never taken from the client: PNG,
-  JPEG, GIF or WebP.
+  JPEG, GIF or WebP. A LinkedIn draft may instead attach one PDF
+  (`application/pdf`, `%PDF-` magic, up to 25 MB, `XPOST_PDF_MAX_BYTES`).
+  A PDF is refused on an X draft. Width and height are 0.
 - Limits: 5 MB, 4 to 8192 pixels a side, at most 16.7 megapixels. PNG, JPEG
   and GIF are fully decoded, so a damaged file is refused at intake.
 - Every GIF counts as animated: up to 1280x1080, and alone in its part.

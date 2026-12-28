@@ -103,6 +103,30 @@ func TestMediaServedToOwnerOnly(t *testing.T) {
 	}
 }
 
+// A PDF is a download, not an inline viewer. An image stays inline.
+func TestMediaPDFDownloadHeaders(t *testing.T) {
+	e := newEnv(t, nil)
+	c, _ := e.setupOwner()
+	_, a := e.token("sample-agent")
+	img := ref(t, upload(e, a, pngBytes(t)))
+	pdf := ref(t, upload(e, a, []byte("%PDF-1.4\nexample\n")))
+	gi := c.get("/media/" + img)
+	if gi.status != http.StatusOK || gi.h.Get("Content-Type") != "image/png" ||
+		gi.h.Get("Content-Disposition") != "inline" || gi.h.Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(gi.h.Get("Content-Security-Policy"), "img-src 'self'") ||
+		!strings.Contains(gi.h.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("image %d %v", gi.status, gi.h)
+	}
+	gp := c.get("/media/" + pdf)
+	csp := gp.h.Get("Content-Security-Policy")
+	if gp.status != http.StatusOK || gp.h.Get("Content-Type") != "application/pdf" ||
+		gp.h.Get("Content-Disposition") != `attachment; filename="`+pdf+`.pdf"` ||
+		gp.h.Get("X-Content-Type-Options") != "nosniff" ||
+		csp != "default-src 'none'; sandbox" {
+		t.Fatalf("pdf %d disp %q csp %q type %q", gp.status, gp.h.Get("Content-Disposition"), csp, gp.h.Get("Content-Type"))
+	}
+}
+
 // The owner's edit form can't put a GIF next to a photo either.
 func TestOwnerEditRefusesGIFWithPhoto(t *testing.T) {
 	e := newEnv(t, nil)

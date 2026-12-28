@@ -227,8 +227,8 @@ func (s *Store) ApplyImport(ctx context.Context, u *User, b *Blog, ups []Upstrea
 			// day in nearby zones too.
 			d0, _ := time.Parse("2006-01-02", ln.up.Date)
 			day := time.Date(d0.Year(), d0.Month(), d0.Day(), 12, 0, 0, 0, zone)
-			res, err := tx.ExecContext(ctx, `INSERT INTO drafts(kind, account, status, proposed_at, scheduled_at, source, created_at, updated_at)
-				VALUES ('blog', ?, 'posted', ?, ?, 'import', ?, ?)`, b.Account, day.Unix(), day.Unix(), now, now)
+			res, err := tx.ExecContext(ctx, `INSERT INTO drafts(kind, network, account, status, proposed_at, scheduled_at, source, created_at, updated_at)
+				VALUES ('blog', 'blog', ?, 'posted', ?, ?, 'import', ?, ?)`, b.Account, day.Unix(), day.Unix(), now, now)
 			if err != nil {
 				return nil, err
 			}

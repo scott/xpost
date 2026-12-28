@@ -134,7 +134,9 @@ Caddy for that.
 
 5. Posting stays off until you set the cost rates, set
    `XPOST_SCHEDULER=on`, restart, and set a monthly cap under **Settings**.
-   Blogs stay off unless `XPOST_BLOGS_ENABLED=1`.
+   Blogs stay off unless `XPOST_BLOGS_ENABLED=1`. Personal LinkedIn stays
+   off unless `XPOST_LINKEDIN_ENABLED=1` (Settings > Accounts can connect a
+   profile; posting to LinkedIn is not on in this slice).
 
 Backups: `xpost backup -out FILE` writes an integrity-checked copy of the
 database (the file must not exist yet).

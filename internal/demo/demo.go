@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"time"
 
 	"github.com/scott/xpost/internal/store"
@@ -316,6 +317,17 @@ func Seed(ctx context.Context, st *store.Store) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	lines = append(append(lines, bl...), rl...)
+	if os.Getenv("XPOST_LINKEDIN_ENABLED") == "1" {
+		st.Now = func() time.Time { return now }
+		li, err := seedLinkedIn(ctx, st, owner, now, loc)
+		if err != nil {
+			return nil, err
+		}
+		if li != "" {
+			lines = append(lines, li)
+		}
+	}
 	st.Now = realNow
-	return append(append(lines, bl...), rl...), nil
+	return lines, nil
 }
