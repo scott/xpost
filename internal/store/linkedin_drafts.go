@@ -970,8 +970,18 @@ func (s *Store) saveLinkedIn(ctx context.Context, tx *sql.Tx, id int64, r *draft
 	if len(e.Parts) != 1 {
 		return &LILintError{Findings: []lilint.Finding{{Rule: lilint.RuleStructure, Level: lilint.Block, Where: "post", Message: "A LinkedIn post is a single post. LinkedIn has no threads."}}}
 	}
+	e.Parts[0].Text = strings.ReplaceAll(e.Parts[0].Text, "\r\n", "\n")
 	if strings.TrimSpace(e.Parts[0].Text) == "" {
 		return badInput("a LinkedIn post needs text")
+	}
+	if HasBlogURL(e.Parts) && promoCountOf(ctx, tx, id) == 0 {
+		return badInput(BlogURLToken + " works only in a promo post")
+	}
+	if err := s.rewriteBlock(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE rewrite_requests SET dismissed = 1 WHERE draft_id = ?`, id); err != nil {
+		return err
 	}
 	if len(e.Parts[0].Media) > 1 {
 		return &LILintError{Findings: []lilint.Finding{{Rule: lilint.RuleStructure, Level: lilint.Block, Where: "media", Message: "A LinkedIn post can have one image or one PDF, not more."}}}
@@ -1002,6 +1012,11 @@ func (s *Store) saveLinkedIn(ctx context.Context, tx *sql.Tx, id int64, r *draft
 	if e.ClearThumb {
 		thumb = nil
 	} else if e.ThumbID != 0 {
+		var n int
+		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM media WHERE id = ?`, e.ThumbID).Scan(&n)
+		if n != 1 {
+			return badInput("unknown thumbnail")
+		}
 		thumb = e.ThumbID
 	} else {
 		var cur sql.NullInt64

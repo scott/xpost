@@ -589,7 +589,10 @@ func reviewError(err error) (int, string) {
 	var ce *store.ConflictError
 	var ie *store.InputError
 	var ue *store.UnprocessableError
+	var le *store.LILintError
 	switch {
+	case errors.As(err, &le):
+		return http.StatusUnprocessableEntity, le.Error()
 	case errors.As(err, &ue):
 		return http.StatusUnprocessableEntity, ue.Msg
 	case errors.As(err, &ce):

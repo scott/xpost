@@ -1,0 +1,104 @@
+{{define "content"}}{{$csrf := .CSRF}}{{$d := .Data.D}}{{$ed := .Data.Editable}}
+<a class="crumb crumb-d" href="/queue">{{icon "back"}}Review queue</a>
+<div class="ph keep"><div><div class="row"><h1>Edit draft</h1><span class="nb li">LinkedIn</span><span class="st {{$d.Status}}">{{$d.Status}}</span><span class="mono muted">#d-{{$d.ID}}</span></div>
+<div class="sub">{{$d.Account}}{{if .Data.ConnName}} · {{.Data.ConnName}}{{end}} · single post · {{if $d.TokenID}}proposed by {{$d.Source}}{{else}}written by you{{end}}</div></div></div>
+{{if .Data.Approved}}<div class="hint warn banner">{{icon "warn"}}<span><b>Saving sends this back to Pending.</b> It is approved for {{.Data.Orig.Day}} at {{.Data.Orig.Time}} {{.Data.Orig.Zone}}. Any change takes it off the schedule until you approve it again, or use Save and approve.</span></div>{{end}}
+{{if not $ed}}<div class="hint neutral banner">{{icon "info"}}<span>This draft is {{$d.Status}}, so it can't be edited.{{if $d.RejectReason}} Reason: {{$d.RejectReason}}{{end}}</span></div>{{end}}
+{{if $d.Note}}<div class="hint neutral banner">{{icon "info"}}<span>Note from {{$d.Source}}: {{$d.Note}}</span></div>{{end}}
+<form method="post" action="/drafts/{{$d.ID}}" enctype="multipart/form-data" data-edit data-li data-limit="{{.Data.Limit}}" class="{{if not $ed}}ro{{end}}">
+<input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="v" value="{{.Data.V}}">
+{{if .Data.Media}}<input type="hidden" name="media_id" value="{{.Data.Media.ID}}"><input type="hidden" name="media_ref" value="{{.Data.Media.Ref}}">{{end}}
+{{if .Data.Thumb}}<input type="hidden" name="thumb_id" value="{{.Data.Thumb.ID}}"><input type="hidden" name="thumb_ref" value="{{.Data.Thumb.Ref}}">{{end}}
+<button class="vh" name="op" value="check" tabindex="-1" aria-hidden="true">Check</button>
+<div class="egrid">
+<div>
+<section class="card part{{if .Data.Over}} over{{end}}">
+<div class="phd"><span class="av s li">{{.Data.Acct.Initials}}</span><b>LinkedIn post</b><span class="muted small plabel">Single post · $0 API</span></div>
+<label class="f" for="vis">Visibility</label>
+<select id="vis" name="visibility"{{if not $ed}} disabled{{end}}><option value="PUBLIC"{{if eq .Data.Vis "PUBLIC"}} selected{{end}}>Public</option><option value="CONNECTIONS"{{if eq .Data.Vis "CONNECTIONS"}} selected{{end}}>Connections</option></select>
+<label class="f mt12" for="text">Post</label>
+<textarea id="text" name="text" rows="10"{{if not $ed}} readonly{{end}}>{{.Data.Text}}</textarea>
+<div class="pfoot">
+<span class="tiny muted grow">~210 chars · "...see more" fold · 3,000 UTF-16 limit</span>
+<div class="counter{{if .Data.Over}} over{{end}}" data-counter><span class="ring p{{.Data.Ring}}"></span><span class="t" data-n>{{.Data.UTF}} / {{.Data.Limit}}</span><span class="note">{{if .Data.Over}}{{.Data.Over}} over{{else}}{{.Data.Left}} left{{end}}</span></div>
+</div>
+{{range .Data.Blocks}}<div class="hint bad mt10" role="alert">{{icon "warn"}}<span>{{.}}</span></div>{{end}}
+{{range .Data.Warns}}<div class="hint warn mt10" role="status">{{icon "warn"}}<span>{{.}}</span></div>{{end}}
+{{if and (not .Data.Blocks) (not .Data.Warns) .Data.Text}}<div class="hint ok mt10" role="status">{{icon "check"}}<span>Checks passed: no em dashes, no banned terms, no hashtags, opening line under 60 characters.</span></div>{{end}}
+
+<div class="sect mt16">Attachment (at most one)</div>
+{{if .Data.IsImage}}
+<div class="imgs mt8"><div class="img"><img class="th" src="/media/{{.Data.Media.Ref}}" alt="{{if .Data.Media.Alt}}{{.Data.Media.Alt}}{{else}}Attached image{{end}}">
+<label class="vh" for="alt">Alt text</label><input class="alt" type="text" id="alt" name="alt" value="{{.Data.Media.Alt}}" placeholder="Alt text (optional)" maxlength="1000"{{if not $ed}} readonly{{end}}>
+{{if $ed}}<button class="btn rm" name="op" value="rmmedia" aria-label="Remove image">{{icon "x"}}Remove</button>{{end}}</div></div>
+{{else if .Data.IsPDF}}
+<div class="lidoc"><b>{{if .Data.DocTitle}}{{.Data.DocTitle}}{{else}}PDF document{{end}}</b><span><a href="/media/{{.Data.Media.Ref}}">Download PDF</a></span></div>
+<label class="f" for="doc_title">Document title</label>
+<input type="text" id="doc_title" name="doc_title" value="{{.Data.DocTitle}}" maxlength="200"{{if not $ed}} readonly{{end}}>
+{{if $ed}}<div class="mt8"><button class="btn danger" name="op" value="rmmedia">{{icon "x"}}Remove PDF</button></div>{{end}}
+{{else if $ed}}
+<label class="f mt8" for="file">Image or PDF</label>
+<input type="file" id="file" name="file" accept="image/png,image/jpeg,image/gif,application/pdf">
+<label class="f" for="alt">Alt text <span class="muted">(for an image)</span></label>
+<input type="text" id="alt" name="alt" value="" placeholder="Alt text (optional)" maxlength="1000">
+<label class="f" for="doc_title">Document title <span class="muted">(required for a PDF)</span></label>
+<input type="text" id="doc_title" name="doc_title" value="{{.Data.DocTitle}}" maxlength="200">
+<p class="tiny muted mt8">PNG, JPEG, GIF or PDF. Uploads when you press any button.</p>
+{{else}}
+<p class="tiny muted mt8">No image or PDF attached.</p>
+{{end}}
+
+<details class="mt12"{{if .Data.HasArticle}} open{{end}}><summary>Optional link preview card, low reach (~0.51x)</summary>
+<label class="f" for="article_url">Article URL</label>
+<input type="text" id="article_url" name="article_url" value="{{.Data.ArticleURL}}" placeholder="https://"{{if not $ed}} readonly{{end}}>
+<label class="f" for="article_title">Title</label>
+<input type="text" id="article_title" name="article_title" value="{{.Data.ArticleTitle}}"{{if not $ed}} readonly{{end}}>
+<label class="f" for="article_description">Description</label>
+<input type="text" id="article_description" name="article_description" value="{{.Data.ArticleDesc}}"{{if not $ed}} readonly{{end}}>
+{{if .Data.Thumb}}
+<div class="imgs mt8"><div class="img"><img class="th" src="/media/{{.Data.Thumb.Ref}}" alt="Link card thumbnail">
+{{if $ed}}<button class="btn rm" name="op" value="rmthumb" aria-label="Remove thumbnail">{{icon "x"}}Remove thumbnail</button>{{end}}</div></div>
+{{else if $ed}}
+<label class="f" for="thumb_file">Thumbnail <span class="muted">(optional PNG, JPEG or GIF)</span></label>
+<input type="file" id="thumb_file" name="thumb_file" accept="image/png,image/jpeg,image/gif">
+{{end}}
+<p class="tiny muted mt8">A link card cannot sit next to an image or a PDF.</p>
+{{if and $ed .Data.HasArticle}}<div class="mt8"><button class="btn danger" name="op" value="rmarticle">{{icon "x"}}Remove link card</button></div>{{end}}
+</details>
+</section>
+</div>
+<div class="eside">
+<section class="card side-p"><h2>When</h2>
+<div class="when2"><div><label class="f" for="date">Date</label><input type="date" id="date" name="date" value="{{.Data.When.Date}}"{{if not $ed}} readonly{{end}}></div>
+<div><label class="f" for="time">Time</label><input type="time" id="time" name="time" value="{{.Data.When.Clock}}"{{if not $ed}} readonly{{end}}></div></div>
+<p class="tiny muted mt8">{{.Data.When.Day}} · {{.Data.When.Time}} {{.Data.ZoneName}}</p>
+<p class="tiny muted mt8">LinkedIn: 12 h minimum and at most 1 post a day.</p>
+{{if and $ed .Data.NextSlot}}
+<input type="hidden" name="next_date" value="{{.Data.NextDate}}"><input type="hidden" name="next_time" value="{{.Data.NextClock}}">
+<div class="mt8"><button class="btn" name="op" value="useslot">Use {{.Data.NextSlot}}</button></div>
+{{end}}
+</section>
+<section class="card side-p"><h2>Connection</h2>
+{{if .Data.Conn}}<p class="small"><span class="av s li">{{.Data.Acct.Initials}}</span> {{.Data.ConnName}}</p>
+<p class="tiny muted mt8">{{if eq .Data.Health "reconnect"}}Reconnect required. <a href="/settings/accounts">Reconnect in Settings</a>{{else if eq .Data.Health "expired"}}Token expired. <a href="/settings/accounts">Renew in Settings</a>{{else}}Token expires in {{.Data.Days}} days.{{end}}</p>
+{{else}}<p class="small">Not connected. <a href="/settings/accounts">Connect in Settings</a></p>{{end}}
+</section>
+<section class="card side-p"><h2>Estimated cost</h2>
+<div class="costrow"><div class="small"><div>1 LinkedIn post</div></div><b class="t">$0.00</b></div>
+<p class="tiny muted mt8">Nothing counts against the monthly cap.</p></section>
+<section class="card side-p"><h2>History</h2><ul class="hist">{{range .Data.Events}}<li><span>{{.What}} · {{.Who}} · {{.At}}</span></li>{{end}}</ul></section>
+</div>
+</div>
+{{if $ed}}<div class="card savebar">
+{{if .Data.Deletable}}<button class="btn ghost danger del-d" form="del">Delete draft</button>{{end}}
+<span class="sp"></span>
+<span class="why" data-why>{{if .Data.Blocks}}Fix blocking issues to approve{{end}}</span>
+<button class="btn recount" name="op" value="check">Check</button>
+<a class="btn cancel-d" href="/queue">Cancel</a>
+<span class="kbdhint" data-kbd-hint="to save" hidden>Ctrl+Enter to save</span>
+<button class="btn" data-primary-submit name="op" value="save">{{if .Data.Approved}}Save, back to pending{{else}}Save{{end}}</button>
+<button class="btn pri" name="op" value="approve">{{icon "check"}}Save and approve</button>
+</div>{{end}}
+</form>
+{{if .Data.Deletable}}<form id="del" method="post" action="/drafts/{{$d.ID}}/delete" data-confirm="Delete this draft? This can't be undone."><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="v" value="{{.Data.V}}"><button class="btn danger mt12{{if $ed}} del-m{{end}}">Delete draft</button></form>{{end}}
+{{end}}

@@ -39,7 +39,7 @@ document.addEventListener('click', function (e) {
   var form = document.querySelector('form[data-edit]');
   if (!form) return;
   if (form.hasAttribute('data-li')) {
-    var lilimit = 3000;
+    var lilimit = +form.getAttribute('data-limit') || 3000;
     function u16(s) {
       var n = 0;
       for (var ch of s) n += ch.codePointAt(0) > 65535 ? 2 : 1;
@@ -49,12 +49,16 @@ document.addEventListener('click', function (e) {
       var ta = form.querySelector('textarea[name=text]');
       var ctr = form.querySelector('[data-counter]');
       if (!ta || !ctr) return;
-      var n = u16(ta.value);
+      var n = u16(ta.value), pct = Math.min(100, Math.round(n * 100 / lilimit)), isOver = n > lilimit;
       var el = ctr.querySelector('[data-n]');
       if (el) el.textContent = n + ' / ' + lilimit;
       var ring = ctr.querySelector('.ring');
-      if (ring) ring.className = 'ring p' + Math.min(100, Math.round(n * 100 / lilimit));
-      ctr.classList.toggle('over', n > lilimit);
+      if (ring) { ring.className = 'ring p' + pct; ring.style.setProperty('--p', pct); }
+      var note = ctr.querySelector('.note');
+      if (note) note.textContent = isOver ? (n - lilimit) + ' over' : (lilimit - n) + ' left';
+      ctr.classList.toggle('over', isOver);
+      var part = ctr.closest('.part');
+      if (part) part.classList.toggle('over', isOver);
     }
     form.addEventListener('input', lisync);
     lisync();
