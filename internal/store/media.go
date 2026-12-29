@@ -28,7 +28,34 @@ const (
 	// MaxPixels bounds the full decode that catches truncated or damaged
 	// PNG, JPEG and GIF files (about 64 MB of RGBA at most).
 	MaxPixels = 4096 * 4096
+	// MimePDF is a PDF document (a LinkedIn carousel). width and height are 0.
+	MimePDF = "application/pdf"
+	// DefaultMaxPDFBytes is the PDF upload cap (25 MB) unless the store
+	// sets PDFMaxBytes from XPOST_PDF_MAX_BYTES.
+	DefaultMaxPDFBytes = 25 << 20
 )
+
+// PDFMaxBytes, when set, overrides DefaultMaxPDFBytes for this store.
+func (s *Store) maxPDF() int {
+	if s != nil && s.PDFMaxBytes > 0 {
+		return s.PDFMaxBytes
+	}
+	return DefaultMaxPDFBytes
+}
+
+// MaxUploadBytes is the largest single file AddMedia will read: the bigger
+// of the image cap and the PDF cap.
+func (s *Store) MaxUploadBytes() int {
+	n := s.maxPDF()
+	if n < MaxMediaBytes {
+		return MaxMediaBytes
+	}
+	return n
+}
+
+func isPDF(data []byte) bool {
+	return bytes.HasPrefix(data, []byte("%PDF-"))
+}
 
 // ImageSize reads an image's dimensions from its header without decoding
 // the pixels. mime must be one of the allowed types.
@@ -113,6 +140,9 @@ func checkMediaMix(ctx context.Context, tx *sql.Tx, parts []PartIn) error {
 			if err := tx.QueryRowContext(ctx, `SELECT mime FROM media WHERE id = ?`, m.ID).Scan(&mime); err != nil {
 				return badInput(fmt.Sprintf("part %d: unknown image", i+1))
 			}
+			if mime == MimePDF {
+				return unprocessable(fmt.Sprintf("part %d: a PDF cannot be attached to an X post", i+1))
+			}
 			if mime == "image/gif" {
 				gifs++
 			}
@@ -142,12 +172,25 @@ func (s *Store) AddMedia(ctx context.Context, tok *AgentToken, data []byte) (str
 	if len(data) == 0 {
 		return "", 0, badInput("the file is empty")
 	}
-	if len(data) > MaxMediaBytes {
-		return "", 0, badInput("images can be up to 5 MB")
-	}
-	mime, err := checkImage(data)
-	if err != nil {
-		return "", 0, err
+	var mime string
+	if isPDF(data) {
+		if len(data) > s.maxPDF() {
+			limit := s.maxPDF()
+			if limit%(1<<20) == 0 {
+				return "", 0, badInput(fmt.Sprintf("PDFs can be up to %d MB", limit>>20))
+			}
+			return "", 0, badInput(fmt.Sprintf("PDFs can be up to %d bytes", limit))
+		}
+		mime = MimePDF // width 0, height 0: a PDF is not an image
+	} else {
+		if len(data) > MaxMediaBytes {
+			return "", 0, badInput("images can be up to 5 MB")
+		}
+		var err error
+		mime, err = checkImage(data)
+		if err != nil {
+			return "", 0, err
+		}
 	}
 	raw, err := auth.NewToken()
 	if err != nil {

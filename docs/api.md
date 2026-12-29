@@ -16,7 +16,7 @@ No scope can approve, edit an approved draft, or post.
 
 | Method | Path | Scope | Notes |
 | --- | --- | --- | --- |
-| POST | `/api/v1/media` | drafts:write | multipart `file`; PNG, JPEG, GIF or WebP up to 5 MB; returns `media_ref` |
+| POST | `/api/v1/media` | drafts:write | multipart `file`; PNG, JPEG, GIF or WebP up to 5 MB, or a PDF up to 25 MB for LinkedIn; returns `media_ref` |
 | POST | `/api/v1/drafts` | drafts:write | create a draft (below); 201 new, 200 replay of the same `idempotency_key` |
 | GET | `/api/v1/drafts` | drafts:write | the token's own drafts; `?status=`, `?account=` |
 | GET | `/api/v1/drafts/{id}` | drafts:write | includes `reject_reason` when rejected, and `rewrite` (`request_id`, `state`, `note`, `sent_at`, `expires_at`) once requested |
@@ -57,6 +57,31 @@ More than one part makes a thread. See [images.md](images.md) for media.
   `{error, lint: [{rule, level, where, message, excerpt}]}`. Warnings come
   back in `blog.lint`.
 
+## LinkedIn drafts
+
+`kind: "linkedin"` needs `XPOST_LINKEDIN_ENABLED=1` (otherwise 400). `account`
+is an `li:<slug>` account. One part only. `in_reply_to` is 422.
+
+```json
+{"kind":"linkedin","account":"li:alex","visibility":"PUBLIC","text":"One owner per draft.","proposed_at":"2026-12-01T15:30:00Z"}
+```
+
+`visibility` is `PUBLIC` (default) or `CONNECTIONS`. Send `text` or one
+`parts` item. Attach at most one of: an image (`image` or `media` with `ref`
+and `alt`), a PDF carousel (`document: {ref, title}` or media with `title`,
+1 to 200 characters), or an explicit `link: {url, title, description, thumb_ref}`.
+A link card is never added for you. A link plus media, a PDF without a title,
+or a PDF thumbnail is 422.
+
+Blocking lint is 422 `{error, lint: [{rule, level: "block", where, message, excerpt}]}`.
+Rules: `too_long` (3,000 UTF-16 units, raw or escaped), `em_dash`, `banned_term`,
+`structure`. Warnings (`hashtag`, `hook_length`, `link_card`, `spacing`) come
+back on the draft and do not block. Cost is `$0` and does not use the X spend cap.
+
+`promotes` is a blog draft id. `{{blog_url}}` is replaced in the text when
+that post is live. The image or PDF stays attached. No link card is built
+from it. See [linkedin.md](linkedin.md).
+
 ## Replies
 
 Send `in_reply_to` (`kind: "reply"` optional). See [replies.md](replies.md).
@@ -69,6 +94,9 @@ otherwise).
 - X draft or reply: `{request_id, parts: [{text}]}`. Text and part count may
   change; images can't (a `media` field, or dropping a part with images, is
   400).
+- LinkedIn draft: `{request_id, text}` or one part. Optional `doc_title` and
+  `alt`. Media stays. Blocking lint is 422. The rewrite webhook sets
+  `kind: "linkedin"`.
 - Blog post: `{request_id, post: {title, description, tags, markdown}}`. All
   four required. Slug and cover can't change; other fields are 400. The draft
   comes back with its lint.

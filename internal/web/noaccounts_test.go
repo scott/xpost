@@ -13,7 +13,7 @@ import (
 func noAccountsEnv(t *testing.T) (*env, *client) {
 	t.Helper()
 	e := newEnv(t, nil)
-	if _, err := e.st.DB.ExecContext(context.Background(), `DELETE FROM accounts WHERE kind = 'x'`); err != nil {
+	if _, err := e.st.DB.ExecContext(context.Background(), `DELETE FROM accounts WHERE kind = 'x' AND network = 'x'`); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := e.setupOwner()

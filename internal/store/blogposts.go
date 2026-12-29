@@ -201,6 +201,9 @@ func (s *Store) CreateBlogDraft(ctx context.Context, tok *AgentToken, nb NewBlog
 		if err := s.DB.QueryRowContext(ctx, `SELECT id FROM media WHERE ref = ? AND token_id = ?`, nb.Cover.Ref, tok.ID).Scan(&id); err != nil {
 			return nil, false, badInput("cover: unknown media_ref")
 		}
+		if err := s.RejectPDFThumb(ctx, id); err != nil {
+			return nil, false, err
+		}
 		alt = strings.TrimSpace(nb.Cover.Alt)
 		if len([]rune(alt)) > MaxAltLen {
 			return nil, false, badInput(fmt.Sprintf("cover alt text is over %d characters", MaxAltLen))
@@ -223,8 +226,8 @@ func (s *Store) CreateBlogDraft(ctx context.Context, tok *AgentToken, nb NewBlog
 	}
 	now := s.now()
 	when := nb.ProposedAt.Unix()
-	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(kind, account, status, proposed_at, scheduled_at, note, token_id, source, idempotency_key, created_at, updated_at)
-		VALUES ('blog', ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`, b.Account, when, when, note, tok.ID, tok.Name, nb.IdempotencyKey, now, now)
+	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(kind, network, account, status, proposed_at, scheduled_at, note, token_id, source, idempotency_key, created_at, updated_at)
+		VALUES ('blog', 'blog', ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`, b.Account, when, when, note, tok.ID, tok.Name, nb.IdempotencyKey, now, now)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") && nb.IdempotencyKey != "" {
 			tx.Rollback()

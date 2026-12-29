@@ -24,6 +24,9 @@
 {{if .Accounts}}<div class="accts"><div class="sect">Accounts</div>
 {{range .Accounts}}<div class="row"><span class="av s {{.Color}}">{{.Initials}}</span><span class="grow">@{{.Handle}}</span>{{if eq .XStatus "connected"}}<span class="dot on" title="Connected to X"></span>{{else if eq .XStatus "reconnect"}}<span class="dot warn" title="Needs reconnect"></span>{{else}}<span class="dot" title="Not connected"></span>{{end}}</div>{{end}}
 </div>{{end}}
+{{if .LINav}}<div class="accts linav" data-linav><div class="sect">LinkedIn</div>
+{{range .LINav}}<div class="row"><span class="av s li">{{.Initials}}</span><span class="grow">{{.Label}}</span>{{if eq .Status "connected"}}<span class="dot on" title="Connected"></span>{{else if eq .Status "reconnect"}}<span class="dot bad" title="Needs reconnect"></span>{{else if eq .Status "expiring"}}<span class="dot warn" title="Expiring"></span>{{else}}<span class="dot" title="Not connected"></span>{{end}}</div>{{end}}
+</div>{{end}}
 {{if .Blogs}}<div class="accts blogs"><div class="sect">Blogs</div>
 {{range .Blogs}}<a class="row" href="/queue?kind=blog"><span class="sa s {{.Color}}" aria-hidden="true">{{icon "doc"}}</span><span class="grow">{{.Name}}</span>{{if eq .TestState "passed"}}<span class="dot on" title="Ready: last test passed"></span>{{else if eq .TestState "failed"}}<span class="dot bad" title="Test failed"></span>{{else}}<span class="dot" title="Untested"></span>{{end}}</a>{{end}}
 </div>{{end}}
@@ -41,6 +44,7 @@
 <main class="main" id="main"{{if .Live}} data-live-page="{{.Live}}" data-live-seq="{{.LiveSeq}}"{{if .LiveDraft}} data-live-draft="{{.LiveDraft}}" data-live-v="{{.LiveV}}"{{end}}{{end}}>
 {{if .Flash}}<div class="hint ok flash" role="status">{{icon "check"}}<span>{{.Flash}}</span></div>{{end}}
 {{if .Error}}<div class="hint bad flash" role="alert">{{icon "warn"}}<span>{{.Error}}</span></div>{{end}}
+{{if .LIBanner}}<div class="libanner {{if eq .LIBanner.Level "expired"}}bad{{else}}warn{{end}}" role="status" data-li-banner="{{.LIBanner.Level}}">{{icon "warn"}}<span class="grow">{{.LIBanner.Text}}</span><a class="btn{{if eq .LIBanner.Level "expired"}} pri{{end}}" href="{{.LIBanner.Href}}">{{.LIBanner.Action}}</a></div>{{end}}
 {{template "content" .}}
 </main>
 </div>

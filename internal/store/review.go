@@ -57,6 +57,9 @@ func (s *Store) checkApprovable(ctx context.Context, q querier, id int64, accoun
 	if strings.HasPrefix(account, BlogAccountPrefix) {
 		return nil // the 15 minute spacing is an X rule
 	}
+	if net, err := s.AccountNetwork(ctx, account); err == nil && net == NetworkLinkedIn {
+		return s.checkLIApprovable(ctx, q, id, account, when)
+	}
 	for _, n := range s.neighbors(ctx, q, account, when, id) {
 		if n.Status != StatusPending {
 			gap := n.At.Sub(when)
@@ -110,8 +113,16 @@ func (s *Store) Approve(ctx context.Context, u *User, id int64, version int) err
 
 // Edit is the owner's change to a draft's content and time.
 type Edit struct {
-	Parts []PartIn // media by ID
-	When  time.Time
+	Parts        []PartIn // media by ID
+	When         time.Time
+	Visibility   string // LinkedIn: PUBLIC or CONNECTIONS; empty keeps the stored value
+	DocTitle     string // LinkedIn PDF title; sent back by the edit form
+	ArticleURL   string
+	ArticleTitle string
+	ArticleDesc  string
+	ThumbID      int64
+	ClearThumb   bool
+	ClearArticle bool
 }
 
 // Save replaces a pending or approved draft's parts and time. Saving an
@@ -127,6 +138,9 @@ func (s *Store) Save(ctx context.Context, u *User, id int64, version int, e Edit
 	defer tx.Rollback()
 	if r.kind != KindX || r.status != StatusPending && r.status != StatusApproved {
 		return ErrConflict // blog posts are edited with SaveBlogPost
+	}
+	if net, _ := s.AccountNetwork(ctx, r.account); net == NetworkLinkedIn {
+		return s.saveLinkedIn(ctx, tx, id, r, e, approve)
 	}
 	reply := isReply(ctx, tx, id)
 	if reply {

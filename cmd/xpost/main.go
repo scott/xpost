@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +34,8 @@ import (
 	"github.com/scott/xpost/internal/blog/hookpub"
 	"github.com/scott/xpost/internal/db"
 	"github.com/scott/xpost/internal/demo"
+	"github.com/scott/xpost/internal/liauth"
+	"github.com/scott/xpost/internal/lilint"
 	"github.com/scott/xpost/internal/poster"
 	"github.com/scott/xpost/internal/secret"
 	"github.com/scott/xpost/internal/store"
@@ -60,6 +63,14 @@ X connect (serve): XPOST_X_CLIENT_ID, XPOST_X_CLIENT_SECRET or XPOST_X_CLIENT_SE
 endpoint overrides XPOST_X_AUTHORIZE_URL, XPOST_X_TOKEN_URL, XPOST_X_REVOKE_URL, XPOST_X_ME_URL,
 XPOST_X_POST_URL, XPOST_X_MEDIA_URL, XPOST_X_MEDIA_METADATA_URL, XPOST_X_WEB_URL.
 Register <base URL>/auth/x/callback as the callback URL at X.
+LinkedIn (serve, off unless XPOST_LINKEDIN_ENABLED=1): XPOST_LI_CLIENT_ID,
+XPOST_LI_CLIENT_SECRET or XPOST_LI_CLIENT_SECRET_FILE. Endpoint overrides
+XPOST_LI_AUTHORIZE_URL, XPOST_LI_TOKEN_URL, XPOST_LI_USERINFO_URL, XPOST_LI_API_URL.
+XPOST_LI_VERSION is the pinned Linkedin-Version (default 202610). Register
+<base URL>/auth/linkedin/callback on the LinkedIn app. Approved LinkedIn drafts
+post only when XPOST_LINKEDIN_LIVE=1 as well (and XPOST_SCHEDULER is on or fake).
+XPOST_BANNED_TERMS is an optional comma-separated list merged with each account's
+own banned terms. PDF uploads: XPOST_PDF_MAX_BYTES (default 25 MB).
 Posting (serve): XPOST_SCHEDULER=on starts the dispatcher (default off). Cost rates
 XPOST_COST_POST_USD and XPOST_COST_LINK_POST_USD have no defaults; without them, or
 without a monthly cap set in Settings, nothing posts. XPOST_COST_MEDIA_UPLOAD_USD (per
@@ -67,6 +78,30 @@ image upload) and XPOST_COST_MEDIA_METADATA_USD (per alt text call) have no defa
 either; without the first, drafts with images wait; without the second, drafts with alt
 text wait. 0 is a valid rate.
 `
+
+// liBridge adapts the LinkedIn poster to the dispatcher's request type.
+type liBridge struct{ p *liauth.LIPoster }
+
+func (b liBridge) Publish(ctx context.Context, in poster.LIRequest) (poster.LIPosted, error) {
+	req := liauth.PublishInput{Account: in.Account, Commentary: in.Commentary, Visibility: in.Visibility}
+	if in.Image != nil {
+		req.Image = &liauth.Image{MIME: in.Image.MIME, Data: in.Image.Data, Alt: in.Image.Alt}
+	}
+	if in.Document != nil {
+		req.Document = &liauth.Document{Data: in.Document.Data, Title: in.Document.Title}
+	}
+	if in.Article != nil {
+		req.Article = &liauth.Article{Source: in.Article.Source, Title: in.Article.Title, Description: in.Article.Description}
+		if in.Article.Thumbnail != nil {
+			req.Article.Thumbnail = &liauth.Image{MIME: in.Article.Thumbnail.MIME, Data: in.Article.Thumbnail.Data, Alt: in.Article.Thumbnail.Alt}
+		}
+	}
+	out, err := b.p.Publish(ctx, req)
+	if err != nil {
+		return poster.LIPosted{}, err
+	}
+	return poster.LIPosted{PostID: out.PostID, URL: out.URL, CostMicros: out.CostMicros}, nil
+}
 
 func hostOf(raw string) string {
 	if u, err := url.Parse(raw); err == nil {
@@ -285,6 +320,12 @@ var startDispatcher = func(ctx context.Context, st *store.Store, mode string, xm
 // startSweeper starts the promo sweep (24h return to pending). It runs in
 // every scheduler mode, posting off included, and never calls X or a blog
 // host. A variable so tests can see serve starts it.
+// startLinkedIn posts approved LinkedIn drafts. It is separate from
+// startDispatcher so a LinkedIn post never waits on X's spend cap.
+var startLinkedIn = func(ctx context.Context, st *store.Store, pub poster.LIPublisher, loc *time.Location, logw io.Writer) <-chan struct{} {
+	return poster.StartLinkedIn(ctx, st, pub, loc, logw)
+}
+
 var startSweeper = func(ctx context.Context, st *store.Store, logw io.Writer) <-chan struct{} {
 	return sweep.Promos(ctx, st, sweep.Every, log.New(logw, "xpost sweep: ", log.LstdFlags))
 }
@@ -508,6 +549,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		defer closeFn()
+		if v := strings.TrimSpace(os.Getenv("XPOST_PDF_MAX_BYTES")); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return fail(fmt.Errorf("XPOST_PDF_MAX_BYTES must be a positive number of bytes"))
+			}
+			st.PDFMaxBytes = n
+		}
 		st.Rates = rates
 		xcfg, err := xauth.FromEnv(os.Getenv, c.baseURL)
 		if err != nil {
@@ -528,6 +576,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
+		liOn, err := liauth.Enabled(os.Getenv("XPOST_LINKEDIN_ENABLED"))
+		if err != nil {
+			return fail(err)
+		}
+		liLive, err := liauth.Live(os.Getenv("XPOST_LINKEDIN_LIVE"))
+		if err != nil {
+			return fail(err)
+		}
+		if liLive && !liOn {
+			return fail(fmt.Errorf("XPOST_LINKEDIN_LIVE=1 needs XPOST_LINKEDIN_ENABLED=1"))
+		}
+		st.BannedEnv = lilint.SplitTerms(os.Getenv("XPOST_BANNED_TERMS"))
+		var licfg *liauth.Config
+		if liOn {
+			licfg, err = liauth.FromEnv(os.Getenv, c.baseURL)
+			if err != nil {
+				return fail(err)
+			}
+		}
 		if !blogsOn && (blogLive || blogImport) {
 			return fail(fmt.Errorf("%s=1 or %s=1 needs %s=1 (blogs are an optional feature, off by default)", EnvBlogLive, EnvBlogImport, EnvBlogsEnabled))
 		}
@@ -547,7 +614,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		srv, err := web.New(st, web.Config{BaseURL: c.baseURL, RPID: *rpID, RPOrigin: *rpOrigin, SecureCookies: !*insecure, TrustProxy: *trustProxy, Location: loc, Demo: *demoBadge, BlogsEnabled: blogsOn, X: xcfg, Version: version, Scheduler: mode, XstatsURL: xstats, BlogWake: wake, BlogTest: bw.test, BlogImport: bw.importer, ImportAllow: importAllowed})
+		srv, err := web.New(st, web.Config{BaseURL: c.baseURL, RPID: *rpID, RPOrigin: *rpOrigin, SecureCookies: !*insecure, TrustProxy: *trustProxy, Location: loc, Demo: *demoBadge, BlogsEnabled: blogsOn, LinkedInEnabled: liOn, LI: licfg, X: xcfg, Version: version, Scheduler: mode, XstatsURL: xstats, BlogWake: wake, BlogTest: bw.test, BlogImport: bw.importer, ImportAllow: importAllowed})
 		if err != nil {
 			return fail(err)
 		}
@@ -589,6 +656,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if !rates.AltKnown {
 			fmt.Fprintln(stderr, "xpost: alt text rate unverified (XPOST_COST_MEDIA_METADATA_USD not set): drafts with alt text wait")
 		}
+		var liDone <-chan struct{}
+		if liOn && liLive && (mode == schedOn || mode == schedFake) {
+			liDone = startLinkedIn(ctx, st, liBridge{p: &liauth.LIPoster{Store: st, Client: liauth.NewClient(licfg)}}, loc, stderr)
+		}
+		if liOn {
+			if liLive && (mode == schedOn || mode == schedFake) {
+				fmt.Fprintf(stderr, "xpost: LinkedIn posting on (%s=1 and %s=1)\n", "XPOST_LINKEDIN_ENABLED", "XPOST_LINKEDIN_LIVE")
+			} else if liLive {
+				fmt.Fprintf(stderr, "xpost: LinkedIn posting off: %s=1 but the scheduler is not running\n", "XPOST_LINKEDIN_LIVE")
+			} else {
+				fmt.Fprintf(stderr, "xpost: LinkedIn on (%s=1); posting off (%s not 1): approved drafts stay queued\n", "XPOST_LINKEDIN_ENABLED", "XPOST_LINKEDIN_LIVE")
+			}
+			if licfg.Enabled() {
+				fmt.Fprintf(stderr, "xpost: LinkedIn connect on (token endpoint host %s); callback %s\n", hostOf(licfg.TokenURL), licfg.RedirectURL)
+			} else {
+				fmt.Fprintf(stderr, "xpost: LinkedIn connect off (%s not set)\n", liauth.EnvClientID)
+			}
+			if warn := liauth.VersionWarning(licfg.Version, time.Now()); warn != "" {
+				fmt.Fprintln(stderr, "xpost: "+warn)
+			}
+		} else {
+			fmt.Fprintf(stderr, "xpost: LinkedIn off (%s not 1)\n", "XPOST_LINKEDIN_ENABLED")
+		}
 		if xcfg.Enabled() {
 			fmt.Fprintf(stderr, "xpost: X connect on (token endpoint host %s); callback %s\n", hostOf(xcfg.TokenURL), xcfg.RedirectURL)
 		} else {
@@ -614,6 +704,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		serr := srv.ListenAndServe(ctx, *addr)
 		if dispatchDone != nil && ctx.Err() != nil {
 			<-dispatchDone // let an X call in flight finish and be recorded
+		}
+		if liDone != nil && ctx.Err() != nil {
+			<-liDone
 		}
 		if sweepDone != nil && ctx.Err() != nil {
 			<-sweepDone

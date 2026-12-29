@@ -28,6 +28,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/scott/xpost/internal/auth"
+	"github.com/scott/xpost/internal/liauth"
 	"github.com/scott/xpost/internal/store"
 	"github.com/scott/xpost/internal/xauth"
 )
@@ -59,14 +60,20 @@ type Config struct {
 	// agents proposing kind "blog". Off, those routes 404 and the store
 	// hides blog rows (store.Store.NoBlogs).
 	BlogsEnabled bool
-	FailLog      io.Writer     // failed sign-in lines; default stderr
-	Log          io.Writer     // app log; default stderr
-	IPLimit      int           // failures per IP per window (default 20)
-	AccountLimit int           // failures per account per window (default 8)
-	LimitWindow  time.Duration // default 15m
-	X            *xauth.Config // X OAuth client; nil or no client id disables Connect
-	XHTTP        *http.Client  // optional HTTP client for the X endpoints (tests)
-	Version      string        // build version reported by /healthz
+	// LinkedInEnabled turns on personal LinkedIn accounts (XPOST_LINKEDIN_ENABLED).
+	// Off by default: no LinkedIn routes, no Settings section, no demo seed.
+	// Slice 1 does not post. Compose, the queue and the dispatcher stay X-only.
+	LinkedInEnabled bool
+	LI              *liauth.Config // LinkedIn OAuth client; nil or no client id disables Connect
+	LIHTTP          *http.Client   // optional HTTP client for the LinkedIn endpoints (tests)
+	FailLog         io.Writer      // failed sign-in lines; default stderr
+	Log             io.Writer      // app log; default stderr
+	IPLimit         int            // failures per IP per window (default 20)
+	AccountLimit    int            // failures per account per window (default 8)
+	LimitWindow     time.Duration  // default 15m
+	X               *xauth.Config  // X OAuth client; nil or no client id disables Connect
+	XHTTP           *http.Client   // optional HTTP client for the X endpoints (tests)
+	Version         string         // build version reported by /healthz
 	// BlogWake, when set, asks the blog publisher to run now; it is set
 	// only when a publisher runs (slice 1: the fake one, -fake-poster).
 	// Without it Publish now is off.
@@ -112,6 +119,7 @@ type Server struct {
 	wa      *webauthn.WebAuthn // nil: passkeys unavailable, so nobody can sign in
 	xc      *xauth.Client      // always set; Connect is disabled unless xc.Cfg.Enabled()
 	xm      *xauth.Manager
+	li      *liauth.Client // nil unless LinkedInEnabled
 	live    *liveHub
 }
 
@@ -182,6 +190,30 @@ func New(st *store.Store, cfg Config) (*Server, error) {
 		s.xc.HTTP = cfg.XHTTP
 	}
 	s.xm = &xauth.Manager{Store: st, Client: s.xc, Log: s.log}
+	if cfg.LinkedInEnabled {
+		licfg := cfg.LI
+		if licfg == nil {
+			licfg = &liauth.Config{}
+		}
+		if licfg.Enabled() {
+			if licfg.RedirectURL == "" {
+				licfg.RedirectURL = strings.TrimRight(cfg.BaseURL, "/") + liauth.CallbackPath
+			}
+			if licfg.WebURL == "" {
+				licfg.WebURL = liauth.DefaultWebURL
+			}
+			if licfg.Version == "" {
+				licfg.Version = liauth.DefaultVersion
+			}
+			if err := licfg.Validate(); err != nil {
+				return nil, err
+			}
+		}
+		s.li = liauth.NewClient(licfg)
+		if cfg.LIHTTP != nil {
+			s.li.HTTP = cfg.LIHTTP
+		}
+	}
 	s.live = newLiveHub(st, s.log, cfg)
 	s.ipLim.SetClock(st.Now)
 	s.acctLim.SetClock(st.Now)
@@ -190,6 +222,8 @@ func New(st *store.Store, cfg Config) (*Server, error) {
 	}
 	// Off, the store hides blog rows from every page and count too.
 	st.NoBlogs = !cfg.BlogsEnabled
+	// Off, LinkedIn drafts stay out of the queue, its badge and the schedule.
+	st.LinkedIn = cfg.LinkedInEnabled
 	return s, nil
 }
 
@@ -215,6 +249,9 @@ func (s *Server) Handler() http.Handler {
 	s.rewriteRoutes(mux)
 	s.composeRoutes(mux)
 	s.xRoutes(mux)
+	if s.cfg.LinkedInEnabled {
+		s.liRoutes(mux)
+	}
 	s.liveRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.notFound(w, r) })
 
@@ -282,12 +319,23 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // Close ends the live streams (tests and shutdown).
 func (s *Server) Close() { s.live.Close() }
 
-// Body limits: forms are small; uploads carry images.
-const (
-	formBodyLimit   = 64 << 10
-	uploadBodyLimit = 4*store.MaxImages*store.MaxMediaBytes + 1<<20 // an edit can add several images
-	apiBodyLimit    = store.MaxMediaBytes + 1<<20
-)
+// Body limits: forms are small; uploads carry images or one PDF.
+const formBodyLimit = 64 << 10
+
+// uploadBodyLimit is an edit that adds several images, or one PDF when
+// that cap is larger.
+func (s *Server) uploadBodyLimit() int64 {
+	n := int64(4*store.MaxImages*store.MaxMediaBytes) + 1<<20
+	if pdf := int64(s.st.MaxUploadBytes()) + 1<<20; pdf > n {
+		n = pdf
+	}
+	return n
+}
+
+// apiBodyLimit fits one image or one PDF (POST /api/v1/media is a single file).
+func (s *Server) apiBodyLimit() int64 {
+	return int64(s.st.MaxUploadBytes()) + 1<<20
+}
 
 // CSP is the Content-Security-Policy on every response.
 const CSP = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -307,9 +355,9 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		limit := int64(formBodyLimit)
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/api/"):
-			limit = apiBodyLimit
+			limit = s.apiBodyLimit()
 		case strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data"):
-			limit = uploadBodyLimit
+			limit = s.uploadBodyLimit()
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)

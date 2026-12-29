@@ -117,8 +117,9 @@ func (s *Server) bearer(scope string, h agentHandler) http.HandlerFunc {
 
 // apiMedia is a media item in a request: "ref" or {"ref": ..., "alt": ...}.
 type apiMedia struct {
-	Ref string `json:"ref"`
-	Alt string `json:"alt,omitempty"`
+	Ref   string `json:"ref"`
+	Alt   string `json:"alt,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 
 func (m *apiMedia) UnmarshalJSON(b []byte) error {
@@ -160,6 +161,25 @@ type apiDraftIn struct {
 	InReplyTo     string       `json:"in_reply_to"`
 	Original      *apiOriginal `json:"original"`
 	ReplySettings string       `json:"reply_settings"`
+	// LinkedIn (kind "linkedin") only. text is the single post body when
+	// parts is omitted. image, document and link are the one attachment.
+	Text       string     `json:"text"`
+	Visibility string     `json:"visibility"`
+	Image      *apiMedia  `json:"image"`
+	Document   *apiDocIn  `json:"document"`
+	Link       *apiLinkIn `json:"link"`
+}
+
+type apiDocIn struct {
+	Ref   string `json:"ref"`
+	Title string `json:"title"`
+}
+
+type apiLinkIn struct {
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	ThumbRef    string `json:"thumb_ref"`
 }
 
 // apiOriginal is the post a reply answers, as the agent supplies it (and
@@ -247,8 +267,28 @@ type apiDraftOut struct {
 	Reply        *apiReplyOut `json:"reply,omitempty"`
 	Promotes     int64        `json:"promotes,omitempty"`
 	PromoOffset  *int         `json:"promo_offset_minutes,omitempty"`
+	Warnings     []apiFinding `json:"warnings,omitempty"`
+	Lint         []apiFinding `json:"lint,omitempty"`
+	LinkedIn     *apiLIOut    `json:"linkedin,omitempty"`
 	CreatedAt    string       `json:"created_at"`
 	UpdatedAt    string       `json:"updated_at"`
+}
+
+// apiLIOut is the LinkedIn half of a draft.
+type apiLIOut struct {
+	Visibility   string         `json:"visibility"`
+	DocTitle     string         `json:"doc_title,omitempty"`
+	Article      *apiArticleOut `json:"article,omitempty"`
+	UTF16        int            `json:"utf16"`
+	UTF16Escaped int            `json:"utf16_escaped"`
+	Limit        int            `json:"limit"`
+}
+
+type apiArticleOut struct {
+	URL         string `json:"url"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	ThumbRef    string `json:"thumb_ref,omitempty"`
 }
 
 // apiRewrite is the draft's latest rewrite request. state is open (the
@@ -276,6 +316,10 @@ func (s *Server) draftOut(r *http.Request, d *store.Draft) apiDraftOut {
 	}
 	if d.IsBlog() {
 		s.blogOut(r, d, &o)
+		return o
+	}
+	if d.IsLinkedIn() {
+		s.liDraftOut(r, d, &o)
 		return o
 	}
 	o.Promotes, o.PromoOffset = d.Promotes, d.PromoOffset
@@ -345,7 +389,7 @@ func (s *Server) apiMedia(w http.ResponseWriter, r *http.Request, tok *store.Age
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			jsonError(w, http.StatusRequestEntityTooLarge, "images can be up to 5 MB")
+			jsonError(w, http.StatusRequestEntityTooLarge, "the file is too large")
 			return
 		}
 		jsonError(w, http.StatusBadRequest, "send multipart/form-data with a file field named \"file\"")
@@ -357,7 +401,7 @@ func (s *Server) apiMedia(w http.ResponseWriter, r *http.Request, tok *store.Age
 		return
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, store.MaxMediaBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(s.st.MaxUploadBytes())+1))
 	if err != nil {
 		jsonError(w, http.StatusBadRequest, "could not read the file")
 		return
@@ -367,7 +411,12 @@ func (s *Server) apiMedia(w http.ResponseWriter, r *http.Request, tok *store.Age
 		s.apiStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"media_ref": ref})
+	mime, blob, _ := s.st.Media(r.Context(), ref)
+	wpx, hpx := 0, 0
+	if mime != store.MimePDF {
+		wpx, hpx, _ = store.ImageSize(mime, blob)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"media_ref": ref, "mime": mime, "width": wpx, "height": hpx})
 }
 
 func (s *Server) apiCreateDraft(w http.ResponseWriter, r *http.Request, tok *store.AgentToken) {
@@ -379,6 +428,13 @@ func (s *Server) apiCreateDraft(w http.ResponseWriter, r *http.Request, tok *sto
 		return
 	}
 	switch in.Kind {
+	case store.KindLinkedIn:
+		if !s.cfg.LinkedInEnabled {
+			jsonError(w, http.StatusBadRequest, `LinkedIn is off on this server (XPOST_LINKEDIN_ENABLED): propose kind "x" or "reply"`)
+			return
+		}
+		s.apiCreateLinkedIn(w, r, tok, in)
+		return
 	case "blog":
 		if !s.cfg.BlogsEnabled {
 			jsonError(w, http.StatusBadRequest, `blogs are off on this server (XPOST_BLOGS_ENABLED): propose kind "x" or "reply"`)
@@ -406,6 +462,10 @@ func (s *Server) apiCreateDraft(w http.ResponseWriter, r *http.Request, tok *sto
 	}
 	if in.Site != "" || in.Slug != "" || in.Title != "" || in.Description != "" || in.Tags != nil || in.Markdown != "" || in.Cover != nil {
 		jsonError(w, http.StatusBadRequest, `site, slug, title, description, tags, markdown and cover are for kind "blog"`)
+		return
+	}
+	if in.linkedInOnly() {
+		jsonError(w, http.StatusBadRequest, `text, visibility, image, document and link are for kind "linkedin"`)
 		return
 	}
 	if in.PromoOffset != nil && in.Promotes == 0 {
@@ -540,7 +600,9 @@ type apiReviseIn struct {
 		Text  string          `json:"text"`
 		Media json.RawMessage `json:"media"`
 	} `json:"parts"`
-	Post *apiRevisePost `json:"post"`
+	Post     *apiRevisePost `json:"post"`
+	DocTitle *string        `json:"doc_title"`
+	Alt      *string        `json:"alt"`
 }
 
 // apiRevisePost is a blog post's new text. Every field is required (send
@@ -591,6 +653,11 @@ func (s *Server) apiReviseDraft(w http.ResponseWriter, r *http.Request, tok *sto
 		}
 		texts = append(texts, p.Text)
 	}
+	if cur, err := s.st.AgentDraft(r.Context(), tok, id); err == nil && cur.IsLinkedIn() {
+		d, result, err := s.st.ReviseLinkedIn(r.Context(), tok, id, in.RequestID, texts, in.DocTitle, in.Alt)
+		s.reviseResult(w, r, d, result, err)
+		return
+	}
 	d, result, err := s.st.ReviseDraft(r.Context(), tok, id, in.RequestID, texts)
 	s.reviseResult(w, r, d, result, err)
 }
@@ -602,6 +669,9 @@ func (s *Server) reviseResult(w http.ResponseWriter, r *http.Request, d *store.D
 		var re *store.RewriteError
 		if errors.As(err, &re) {
 			jsonError(w, http.StatusConflict, re.Msg)
+			return
+		}
+		if s.apiLint(w, err) {
 			return
 		}
 		s.apiStoreError(w, err)
@@ -643,7 +713,11 @@ func (s *Server) apiLog(w http.ResponseWriter, r *http.Request, tok *store.Agent
 	out := []apiLogOut{}
 	for _, e := range entries {
 		cost := ""
-		if s.st.Rates.Known && (e.Status == store.LogPosted || e.Status == store.LogUnknown) {
+		if net, nerr := s.st.AccountNetwork(r.Context(), e.Account); nerr == nil && net == store.NetworkLinkedIn {
+			if e.Status == store.LogPosted || e.Status == store.LogUnknown {
+				cost = "0.00"
+			}
+		} else if s.st.Rates.Known && (e.Status == store.LogPosted || e.Status == store.LogUnknown) {
 			cost = strings.TrimPrefix(money(s.st.PartCost(e.HasURL)), "$")
 		}
 		out = append(out, apiLogOut{DraftID: e.DraftID, Account: e.Account, Part: e.Part, Parts: e.Parts, At: rfc(e.At), Status: e.Status,
@@ -655,8 +729,14 @@ func (s *Server) apiLog(w http.ResponseWriter, r *http.Request, tok *store.Agent
 }
 
 func (s *Server) apiStoreError(w http.ResponseWriter, err error) {
+	if s.apiLint(w, err) {
+		return
+	}
 	var ie *store.InputError
+	var ue *store.UnprocessableError
 	switch {
+	case errors.As(err, &ue):
+		jsonError(w, http.StatusUnprocessableEntity, ue.Msg)
 	case errors.As(err, &ie):
 		jsonError(w, http.StatusBadRequest, ie.Msg)
 	case errors.Is(err, store.ErrNotFound):

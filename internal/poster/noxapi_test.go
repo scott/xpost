@@ -26,6 +26,8 @@ import (
 //     only file besides config.go (and main's startup log line) that names
 //     them.
 //   - Outbound HTTP is made only by internal/xauth and the fake's launcher,
+//     and by internal/liauth (LinkedIn only; its hosts live in
+//     internal/liauth/config.go) and cmd/xpost-fakelinkedin,
 //     plus one POST in internal/web/webhook.go: the rewrite request to the
 //     URL the owner saved for an agent (never an X host, never a token),
 //     dialed only through internal/web/hookdial.go's address check and
@@ -42,6 +44,7 @@ import (
 //   - Nothing sends an HTTP DELETE.
 func TestNoRealXAPI(t *testing.T) {
 	hosts := regexp.MustCompile(`(?i)\b(api\.x\.com|api\.twitter\.com|upload\.twitter\.com|upload\.x\.com|(www\.)?twitter\.com|//x\.com)\b`)
+	liHosts := regexp.MustCompile(`(?i)linkedin\.com`)
 	createPath := regexp.MustCompile(`/2/tweets\b`)
 	mediaPath := regexp.MustCompile(`/2/media(/[A-Za-z_]+)*`)
 	otherPaths := regexp.MustCompile(`/2/tweets/|/1\.1/|media/upload\.json|/2/users/[^"\s]*/(likes|retweets|bookmarks)`)
@@ -88,6 +91,9 @@ func TestNoRealXAPI(t *testing.T) {
 				t.Errorf("%s names an X host (%s); only %s may", rel, m, config)
 			}
 		}
+		if rel != "internal/liauth/config.go" && liHosts.MatchString(src) {
+			t.Errorf("%s names a LinkedIn host; only internal/liauth/config.go may", rel)
+		}
 		if !allowCreatePath[rel] && createPath.MatchString(src) {
 			t.Errorf("%s names the create-post path; only %s (default URL) and the fake may", rel, config)
 		}
@@ -130,9 +136,9 @@ func TestNoRealXAPI(t *testing.T) {
 			if m := regexp.MustCompile(`http\.(Post|Get|PostForm|Head)\(|http\.DefaultClient|http\.DefaultTransport|http\.Client\{|http\.Transport\{`).FindString(src); m != "" {
 				t.Errorf("%s makes outbound HTTP other than through the injected client (%s)", rel, m)
 			}
-		} else if strings.HasSuffix(rel, ".go") && !strings.HasPrefix(rel, "internal/xauth/") && !strings.HasPrefix(rel, "cmd/xpost-fakex/") {
+		} else if strings.HasSuffix(rel, ".go") && !strings.HasPrefix(rel, "internal/xauth/") && !strings.HasPrefix(rel, "cmd/xpost-fakex/") && !strings.HasPrefix(rel, "internal/liauth/") && !strings.HasPrefix(rel, "cmd/xpost-fakelinkedin/") {
 			if m := outbound.FindString(src); m != "" {
-				t.Errorf("%s makes outbound HTTP (%s); only internal/xauth may", rel, m)
+				t.Errorf("%s makes outbound HTTP (%s); only internal/xauth and internal/liauth may", rel, m)
 			}
 		}
 		if strings.HasPrefix(rel, "internal/poster/") && strings.Contains(src, `"net/http"`) {

@@ -14,6 +14,7 @@ import (
 
 // Demo data is invented: every draft and log preview says "Example".
 func TestSeedIsExampleData(t *testing.T) {
+	t.Setenv("XPOST_LINKEDIN_ENABLED", "")
 	auth.DefaultParams = auth.Argon2Params{Memory: 1024, Time: 1, Threads: 1, SaltLen: 16, KeyLen: 32}
 	ctx := context.Background()
 	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "x.db"))
@@ -85,5 +86,42 @@ func TestSeedIsExampleData(t *testing.T) {
 	d.QueryRow(`SELECT COUNT(*) FROM post_log WHERE example = 0`).Scan(&notExample)
 	if notExample != 0 {
 		t.Fatalf("%d log rows not marked example", notExample)
+	}
+	var li int
+	d.QueryRow(`SELECT COUNT(*) FROM accounts WHERE handle = 'li:alex'`).Scan(&li)
+	if li != 0 {
+		t.Fatal("LinkedIn demo account seeded while the feature is off")
+	}
+}
+
+func TestSeedLinkedInWhenEnabled(t *testing.T) {
+	t.Setenv("XPOST_LINKEDIN_ENABLED", "1")
+	auth.DefaultParams = auth.Argon2Params{Memory: 1024, Time: 1, Threads: 1, SaltLen: 16, KeyLen: 32}
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	k, _ := secret.NewKey()
+	st := store.New(d, k)
+	if _, _, err := st.CreateOwner(ctx, "owner@example.com", "Sample Owner"); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := Seed(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "li:alex") || !strings.Contains(joined, "Alex Rivera") {
+		t.Fatalf("seed lines: %s", joined)
+	}
+	c, err := st.LIConnection(ctx, "li:alex")
+	if err != nil || c.Name != "Alex Rivera" || c.PersonURN != "urn:li:person:demoAlexSub" {
+		t.Fatalf("connection %+v %v", c, err)
+	}
+	tok, err := st.LITokensFor(ctx, "li:alex")
+	if err != nil || tok.Access == "" || strings.Contains(tok.Access, "linkedin.com") {
+		t.Fatal("seed token")
 	}
 }

@@ -117,6 +117,11 @@ func (s *Server) composePage(w http.ResponseWriter, r *http.Request, u *store.Us
 	q := r.URL.Query()
 	loc := s.zone(r)
 	accts, _ := s.st.Accounts(ctx)
+	if s.st.LinkedIn {
+		if li, err := s.st.LIAccounts(ctx); err == nil {
+			accts = append(accts, li...)
+		}
+	}
 	if len(accts) == 0 {
 		// Nothing to post as yet: add an X account first.
 		http.Redirect(w, r, accountsDone("noaccts"), http.StatusSeeOther)
@@ -126,13 +131,24 @@ func (s *Server) composePage(w http.ResponseWriter, r *http.Request, u *store.Us
 	if q.Get("from") == "schedule" {
 		st.From = "schedule"
 	}
-	st.Acct = s.defaultAccount(ctx, accts)
+	xOnly := accts
+	if s.st.LinkedIn {
+		xOnly, _ = s.st.Accounts(ctx)
+	}
+	st.Acct = s.defaultAccount(ctx, xOnly)
+	if st.Acct == "" && len(accts) > 0 {
+		st.Acct = accts[0].Handle
+	}
 	if a := q.Get("account"); a != "" {
 		for _, x := range accts {
 			if x.Handle == a {
 				st.Acct = a
 			}
 		}
+	}
+	if strings.HasPrefix(st.Acct, "li:") {
+		s.liComposePage(w, r, u, st.Acct)
+		return
 	}
 	// From the schedule with a day picked: pick a time on that day.
 	if day, err := time.ParseInLocation("2006-01-02", q.Get("day"), loc); err == nil && st.Acct != "" {
@@ -208,6 +224,10 @@ func splitPart(text string) (string, string) {
 }
 
 func (s *Server) composeSubmit(w http.ResponseWriter, r *http.Request, u *store.User) {
+	if s.st.LinkedIn && strings.HasPrefix(r.PostFormValue("account"), "li:") {
+		s.liComposeSubmit(w, r, u)
+		return
+	}
 	ctx := r.Context()
 	loc := s.zone(r)
 	st := composeFromForm(r)
@@ -223,7 +243,7 @@ func (s *Server) composeSubmit(w http.ResponseWriter, r *http.Request, u *store.
 	msg := ""
 	// New images first, so they survive any op.
 	for i := range st.Parts {
-		files, err := readUpload(r, fmt.Sprintf("add_%d", i))
+		files, err := s.readUpload(r, fmt.Sprintf("add_%d", i))
 		if err != nil {
 			s.internalError(w, err)
 			return

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scott/xpost/internal/liauth"
 	"github.com/scott/xpost/internal/store"
 	"github.com/scott/xpost/internal/xauth"
 )
@@ -61,6 +62,9 @@ var accountsFlash = map[string]string{
 	"connected-norefresh": "Connected, but X sent no refresh token, so it will need reconnecting when the token expires.",
 	"added":               "Account added. Connect it to post from it.",
 	"noaccts":             "Add an X account first. New posts need an account to post as.",
+	"li-added":            "LinkedIn account added. Connect it to post from it.",
+	"li-connected":        "Connected to LinkedIn.",
+	"li-disconnected":     "Disconnected. The LinkedIn tokens are deleted here.",
 }
 
 // accountAdd adds an X account by handle (a fresh install has none).
@@ -108,19 +112,60 @@ func (s *Server) showAccounts(w http.ResponseWriter, r *http.Request, u *store.U
 		}
 		rows = append(rows, row)
 	}
+	// Connect forms redirect to the provider's authorize page. Allow those
+	// origins as form targets on this page only.
+	var allow []string
 	if s.xc.Cfg.Enabled() {
-		// The Connect form redirects to X's authorize page; allow that one
-		// origin as a form target on this page only.
-		if o := origin(s.xc.Cfg.AuthorizeURL); o != "" {
-			w.Header().Set("Content-Security-Policy", strings.Replace(CSP, "form-action 'self'", "form-action 'self' "+o, 1))
-		}
+		allow = append(allow, s.xc.Cfg.AuthorizeURL)
 	}
+	if s.liConfigured() {
+		allow = append(allow, s.li.Cfg.AuthorizeURL)
+	}
+	s.allowFormOrigins(w, allow...)
 	p := s.newPage(r, u)
-	p.Nav, p.Title = "settings", "X accounts"
+	title := "X accounts"
+	if s.cfg.LinkedInEnabled {
+		title = "Accounts"
+	}
+	p.Nav, p.Title = "settings", title
 	p.Error, p.Flash = errMsg, flash
-	p.Data = map[string]any{"Rows": rows, "Enabled": s.xc.Cfg.Enabled(), "Callback": s.callbackURL(), "Scopes": strings.Join(xauth.Scopes, " "),
+	data := map[string]any{"Rows": rows, "Enabled": s.xc.Cfg.Enabled(), "Callback": s.callbackURL(), "Scopes": strings.Join(xauth.Scopes, " "),
 		"EnvID": xauth.EnvClientID, "EnvSecret": xauth.EnvClientSecret, "EnvSecretFile": xauth.EnvClientSecretFile}
+	if s.cfg.LinkedInEnabled {
+		data["LIRows"] = s.liRows(r)
+		data["LIOn"] = s.liConfigured()
+		data["LICallback"] = s.liCallbackURL()
+		data["LIScopes"] = strings.Join(liauth.Scopes, " ")
+		data["LIEnvID"] = liauth.EnvClientID
+		data["LIEnvSecret"] = liauth.EnvClientSecret
+		data["LIEnvSecretFile"] = liauth.EnvClientSecretFile
+		ver := liauth.DefaultVersion
+		if s.li != nil && s.li.Cfg.Version != "" {
+			ver = s.li.Cfg.Version
+		}
+		data["LIVersionWarn"] = liauth.VersionWarning(ver, s.st.Now())
+	}
+	p.Data = data
 	s.render(w, status, "accounts", "app", p)
+}
+
+// allowFormOrigins widens form-action for the provider authorize origins
+// this page's Connect buttons redirect to.
+func (s *Server) allowFormOrigins(w http.ResponseWriter, raws ...string) {
+	var origins []string
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		o := origin(raw)
+		if o == "" || seen[o] {
+			continue
+		}
+		seen[o] = true
+		origins = append(origins, o)
+	}
+	if len(origins) == 0 {
+		return
+	}
+	w.Header().Set("Content-Security-Policy", strings.Replace(CSP, "form-action 'self'", "form-action 'self' "+strings.Join(origins, " "), 1))
 }
 
 func (s *Server) callbackURL() string {

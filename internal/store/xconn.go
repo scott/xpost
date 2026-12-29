@@ -27,11 +27,29 @@ var ErrOAuthState = errors.New("this connect link is invalid or expired; press C
 // owner's session. state and verifier are secrets: state is stored hashed
 // and the verifier sealed.
 func (s *Store) SaveOAuthState(ctx context.Context, state, sessionTok, account, verifier string) error {
+	return s.saveOAuthState(ctx, ProviderX, state, sessionTok, account, verifier)
+}
+
+// SaveLIAuthState records a pending LinkedIn authorization. There is no PKCE
+// verifier; a placeholder is sealed so the shared column stays non-null.
+func (s *Store) SaveLIAuthState(ctx context.Context, state, sessionTok, account string) error {
+	return s.saveOAuthState(ctx, ProviderLinkedIn, state, sessionTok, account, "linkedin")
+}
+
+func (s *Store) saveOAuthState(ctx context.Context, provider, state, sessionTok, account, verifier string) error {
 	if state == "" || sessionTok == "" || verifier == "" {
 		return ErrOAuthState
 	}
-	if !s.accountExists(ctx, account) {
-		return ErrNotFound
+	switch provider {
+	case ProviderLinkedIn:
+		if !s.linkedInAccount(ctx, account) {
+			return ErrNotFound
+		}
+	default:
+		provider = ProviderX
+		if !s.accountExists(ctx, account) {
+			return ErrNotFound
+		}
 	}
 	sealed, err := s.Key.Seal([]byte(verifier), []byte("oauth_states.verifier:"+auth.HashToken(state)))
 	if err != nil {
@@ -44,11 +62,11 @@ func (s *Store) SaveOAuthState(ctx context.Context, state, sessionTok, account, 
 	}
 	defer tx.Rollback()
 	// Expired rows go; so does any earlier pending click for this account.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_states WHERE expires_at <= ? OR account = ?`, now, account); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_states WHERE provider = ? AND (expires_at <= ? OR account = ?)`, provider, now, account); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_states(state_hash, session_hash, account, verifier_enc, created_at, expires_at) VALUES (?,?,?,?,?,?)`,
-		auth.HashToken(state), auth.HashToken(sessionTok), account, sealed, now, now+int64(OAuthStateTTL/time.Second)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_states(state_hash, session_hash, account, verifier_enc, created_at, expires_at, provider) VALUES (?,?,?,?,?,?,?)`,
+		auth.HashToken(state), auth.HashToken(sessionTok), account, sealed, now, now+int64(OAuthStateTTL/time.Second), provider); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -57,6 +75,16 @@ func (s *Store) SaveOAuthState(ctx context.Context, state, sessionTok, account, 
 // TakeOAuthState consumes a state (single use) and returns its account and
 // verifier. It fails unless the state is live and belongs to sessionTok.
 func (s *Store) TakeOAuthState(ctx context.Context, state, sessionTok string) (account, verifier string, err error) {
+	return s.takeOAuthState(ctx, ProviderX, state, sessionTok)
+}
+
+// TakeLIAuthState consumes a LinkedIn connect state.
+func (s *Store) TakeLIAuthState(ctx context.Context, state, sessionTok string) (account string, err error) {
+	account, _, err = s.takeOAuthState(ctx, ProviderLinkedIn, state, sessionTok)
+	return account, err
+}
+
+func (s *Store) takeOAuthState(ctx context.Context, provider, state, sessionTok string) (account, verifier string, err error) {
 	if state == "" || sessionTok == "" {
 		return "", "", ErrOAuthState
 	}
@@ -64,7 +92,7 @@ func (s *Store) TakeOAuthState(ctx context.Context, state, sessionTok string) (a
 	var sess string
 	var sealed []byte
 	var exp int64
-	err = s.DB.QueryRowContext(ctx, `DELETE FROM oauth_states WHERE state_hash = ? RETURNING session_hash, account, verifier_enc, expires_at`, h).
+	err = s.DB.QueryRowContext(ctx, `DELETE FROM oauth_states WHERE state_hash = ? AND provider = ? RETURNING session_hash, account, verifier_enc, expires_at`, h, provider).
 		Scan(&sess, &account, &sealed, &exp)
 	if err != nil || exp <= s.now() || sess != auth.HashToken(sessionTok) {
 		return "", "", ErrOAuthState

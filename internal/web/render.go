@@ -37,6 +37,10 @@ type page struct {
 	LiveSeq   int64
 	LiveDraft int64
 	LiveV     int
+	// LIBanner is the global LinkedIn expiry warning, when the feature is
+	// on and a connection is inside 14 days or already unusable.
+	LIBanner *LIBanner
+	LINav    []LINav
 }
 
 // setLive marks a GET page as live. seq must be read before the page's
@@ -53,6 +57,9 @@ func (s *Server) newPage(r *http.Request, u *store.User) *page {
 		p.Pending = s.st.PendingCount(r.Context())
 		p.Accounts, _ = s.st.Accounts(r.Context())
 		p.Blogs, _ = s.st.Blogs(r.Context())
+		if s.cfg.LinkedInEnabled {
+			p.LIBanner, p.LINav = s.linkedinChrome(r.Context())
+		}
 	}
 	return p
 }
@@ -127,6 +134,7 @@ func (s *Server) parseTemplates() error {
 		"inc":           func(i int) int { return i + 1 },
 		// blogsOn: the optional blog feature is on (XPOST_BLOGS_ENABLED).
 		"blogsOn": func() bool { return s.cfg.BlogsEnabled },
+		"liOn":    func() bool { return s.cfg.LinkedInEnabled },
 		"money":   money,
 		"cents":   cents,
 		"lower":   strings.ToLower,

@@ -588,6 +588,9 @@ func (s *Store) ReviseDraft(ctx context.Context, tok *AgentToken, id, reqID int6
 	if d.IsBlog() {
 		return nil, "", badInput(`this draft is a blog post: send "post" with title, description, tags and markdown instead of "parts"`)
 	}
+	if d.IsLinkedIn() {
+		return s.ReviseLinkedIn(ctx, tok, id, reqID, texts, nil, nil)
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, "", err

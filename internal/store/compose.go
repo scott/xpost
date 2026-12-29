@@ -146,8 +146,12 @@ func (s *Store) CreateOwnerDraft(ctx context.Context, u *User, od OwnerDraft, ap
 		status, appr = StatusApproved, now
 	}
 	when := od.When.Unix()
-	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(account, status, proposed_at, scheduled_at, token_id, source, idempotency_key, created_at, updated_at, approved_at)
-		VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`, od.Account, status, when, when, OwnerSource, od.Key, now, now, appr)
+	var network string
+	if err := tx.QueryRowContext(ctx, `SELECT network FROM accounts WHERE handle = ?`, od.Account).Scan(&network); err != nil || network == "" {
+		network = NetworkX
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(account, network, status, proposed_at, scheduled_at, token_id, source, idempotency_key, created_at, updated_at, approved_at)
+		VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`, od.Account, network, status, when, when, OwnerSource, od.Key, now, now, appr)
 	if err != nil {
 		return nil, false, err
 	}

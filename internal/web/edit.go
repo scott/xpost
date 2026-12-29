@@ -109,6 +109,14 @@ func (s *Server) editPage(w http.ResponseWriter, r *http.Request, u *store.User)
 		s.blogPreview(w, r, u, d)
 		return
 	}
+	if d.IsLinkedIn() {
+		if !s.cfg.LinkedInEnabled {
+			s.notFound(w, r)
+			return
+		}
+		s.showLIEdit(w, r, u, d, liEditFromDraft(d), d.ScheduledAt, http.StatusOK, "", false)
+		return
+	}
 	if d.IsReply() && len(d.Parts) == 1 {
 		s.showReplyEdit(w, r, u, d, d.Parts[0].Text, http.StatusOK, "", false)
 		return
@@ -214,6 +222,14 @@ func (s *Server) editSubmit(w http.ResponseWriter, r *http.Request, u *store.Use
 		s.notFound(w, r) // blog posts are edited at /drafts/{id}/edit
 		return
 	}
+	if d.IsLinkedIn() {
+		if !s.cfg.LinkedInEnabled {
+			s.notFound(w, r)
+			return
+		}
+		s.liEditSubmit(w, r, u, d)
+		return
+	}
 	if d.IsReply() && len(d.Parts) == 1 {
 		s.replyEditSubmit(w, r, u, d)
 		return
@@ -236,7 +252,7 @@ func (s *Server) editSubmit(w http.ResponseWriter, r *http.Request, u *store.Use
 	msg := ""
 	// New images first, so they survive any op.
 	for i := range parts {
-		files, err := readUpload(r, fmt.Sprintf("add_%d", i))
+		files, err := s.readUpload(r, fmt.Sprintf("add_%d", i))
 		if err != nil {
 			s.internalError(w, err)
 			return

@@ -75,7 +75,8 @@ type cardView struct {
 	Blog  *blogView
 	Promo *promoView // X posts promoting a blog post
 	Reply *replyView // replies: posted by hand on x.com
-	CSRF  string     // cards render from a partial: the form fields
+	LI    *liCard
+	CSRF  string // cards render from a partial: the form fields
 	Ret   string
 	// Queue only: a blog card's promos on the current status tab as full
 	// cards nested under it, the flag those nested cards carry, and links
@@ -93,7 +94,65 @@ func (s *Server) accountMap(r *http.Request) map[string]store.Account {
 	for _, a := range accts {
 		m[a.Handle] = a
 	}
+	if s.st.LinkedIn {
+		if li, err := s.st.LIAccounts(r.Context()); err == nil {
+			for _, a := range li {
+				m[a.Handle] = a
+			}
+		}
+	}
 	return m
+}
+
+type liCard struct {
+	Name, Visibility, Block, Note string
+	Warns                         []string
+	Move, MoveDate, MoveClock     string
+	Doc, Alt, Image               string
+}
+
+func (s *Server) applyLICard(r *http.Request, c *cardView, loc *time.Location) {
+	d := c.D
+	ctx := r.Context()
+	v := &liCard{Visibility: "Public", Name: d.Account}
+	if d.LI != nil && d.LI.Visibility == "CONNECTIONS" {
+		v.Visibility = "Connections"
+	}
+	if conn, err := s.st.LIConnection(ctx, d.Account); err == nil && conn.Name != "" {
+		v.Name = conn.Name
+	}
+	if d.LI != nil {
+		v.Doc = d.LI.DocTitle
+	}
+	for _, p := range d.Parts {
+		for _, m := range p.Media {
+			if strings.HasPrefix(m.Mime, "image/") {
+				v.Image, v.Alt = "/media/"+m.Ref, m.Alt
+			}
+		}
+	}
+	for _, w := range s.st.DraftFindings(ctx, d, loc, d.Status == store.StatusPending || d.Status == store.StatusApproved) {
+		if w.Level != "warn" && w.Level != "block" {
+			continue
+		}
+		if w.Level == "block" {
+			if v.Block == "" {
+				v.Block = w.Message
+			}
+			c.Blocked = v.Block
+			continue
+		}
+		v.Warns = append(v.Warns, w.Message)
+		if w.Rule == "spacing" {
+			if mv := s.st.NextLinkedInSlot(ctx, d.Account, s.st.Now(), d.ID, loc); !mv.IsZero() {
+				ml := mv.In(loc)
+				v.Move = ml.Format("Mon, Jan 2 · 3:04 PM")
+				v.MoveDate, v.MoveClock = ml.Format("2006-01-02"), ml.Format("15:04")
+			}
+		}
+	}
+	c.Cost = "$0.00"
+	c.LI = v
 }
 
 func (s *Server) draftCost(d *store.Draft) int64 { return s.st.PartsEstimate(d.Parts) }
@@ -214,6 +273,10 @@ func (s *Server) card(r *http.Request, d *store.Draft, accts map[string]store.Ac
 		return c
 	}
 	c.Promo = s.promoFor(r, d, loc)
+	if d.IsLinkedIn() {
+		s.applyLICard(r, &c, loc)
+		return c
+	}
 	if d.Status == store.StatusPending || d.Status == store.StatusApproved {
 		c.Conflicts = s.conflicts(r, d, d.ScheduledAt, loc)
 		for _, x := range c.Conflicts {
@@ -278,12 +341,17 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 	switch {
 	case kind == store.KindBlog && len(blogs) > 0:
 	case kind == store.KindReply && replies:
-	case kind == store.KindX && (len(blogs) > 0 || replies):
+	case kind == store.KindX && (len(blogs) > 0 || replies || s.st.LinkedIn):
+	case kind == store.KindLinkedIn && s.st.LinkedIn:
 	default:
 		kind = ""
 	}
-	if acct != "" && kind != store.KindReply {
-		kind = store.KindX // account chips are X accounts
+	if acct != "" && kind != store.KindReply && kind != store.KindLinkedIn {
+		if accts[acct].Network == store.NetworkLinkedIn {
+			kind = store.KindLinkedIn
+		} else {
+			kind = store.KindX
+		}
 	}
 	// ?blog=<id> narrows the Blog view to one blog (from Settings > Blogs).
 	var oneBlog *store.Blog
@@ -381,11 +449,14 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 	// Replies get their own chip once there are any (X then reads "X
 	// posts").
 	var kindChips []chip
-	if len(blogs) > 0 || replies {
+	if len(blogs) > 0 || replies || s.st.LinkedIn {
 		kinds := []struct{ label, kind string }{{"All", ""}, {"X", store.KindX}}
 		if replies {
 			kinds[1].label = "X posts"
 			kinds = append(kinds, struct{ label, kind string }{"Replies", store.KindReply})
+		}
+		if s.st.LinkedIn {
+			kinds = append(kinds, struct{ label, kind string }{"LinkedIn", store.KindLinkedIn})
 		}
 		if len(blogs) > 0 {
 			kinds = append(kinds, struct{ label, kind string }{"Blog", store.KindBlog})
@@ -517,7 +588,13 @@ var queueFlash = map[string]string{"approved": "Approved.", "lastapproved": "App
 func reviewError(err error) (int, string) {
 	var ce *store.ConflictError
 	var ie *store.InputError
+	var ue *store.UnprocessableError
+	var le *store.LILintError
 	switch {
+	case errors.As(err, &le):
+		return http.StatusUnprocessableEntity, le.Error()
+	case errors.As(err, &ue):
+		return http.StatusUnprocessableEntity, ue.Msg
 	case errors.As(err, &ce):
 		return http.StatusConflict, ce.Msg
 	case errors.As(err, &ie):
@@ -633,16 +710,25 @@ func (s *Server) deleteDraft(w http.ResponseWriter, r *http.Request, u *store.Us
 
 func (s *Server) media(w http.ResponseWriter, r *http.Request, _ *store.User) {
 	// The ref is checked for shape (store.ValidRef) before any lookup;
-	// images live in the database, never on disk, so there is no path.
-	mime, data, err := s.st.Media(r.Context(), r.PathValue("ref"))
+	// files live in the database, never on disk, so there is no path.
+	ref := r.PathValue("ref")
+	mime, data, err := s.st.Media(r.Context(), ref)
 	if err != nil {
 		s.notFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("Content-Disposition", "inline")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if mime == store.MimePDF {
+		// Serve PDFs as downloads. A PDF viewer on this origin could run
+		// active content, so the response is an attachment with no sources.
+		w.Header().Set("Content-Disposition", `attachment; filename="`+ref+`.pdf"`)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	} else {
+		w.Header().Set("Content-Disposition", "inline")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; sandbox")
+	}
 	w.Write(data)
 }
 
@@ -830,8 +916,9 @@ func (s *Server) rescheduleSubmit(w http.ResponseWriter, r *http.Request, u *sto
 	http.Redirect(w, r, withFlash(back(r), flash), http.StatusSeeOther)
 }
 
-// readUpload reads one uploaded file, capped at the media limit.
-func readUpload(r *http.Request, field string) ([][]byte, error) {
+// readUpload reads one uploaded file, capped at the larger of the image
+// and PDF limits so a PDF is not cut off before AddMedia sees it.
+func (s *Server) readUpload(r *http.Request, field string) ([][]byte, error) {
 	if r.MultipartForm == nil {
 		return nil, nil
 	}
@@ -841,7 +928,7 @@ func readUpload(r *http.Request, field string) ([][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := io.ReadAll(io.LimitReader(f, store.MaxMediaBytes+1))
+		b, err := io.ReadAll(io.LimitReader(f, int64(s.st.MaxUploadBytes())+1))
 		f.Close()
 		if err != nil {
 			return nil, err

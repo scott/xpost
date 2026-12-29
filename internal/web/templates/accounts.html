@@ -1,5 +1,5 @@
 {{define "content"}}
-<div class="ph"><div><h1>X accounts</h1><div class="sub">Each xpost account connects to the X account of the same name. Tokens are encrypted on this server and refresh on their own.</div></div></div>
+<div class="ph"><div><h1>{{if liOn}}Accounts{{else}}X accounts{{end}}</h1><div class="sub">{{if liOn}}X accounts and personal LinkedIn accounts. Tokens are encrypted on this server.{{else}}Each xpost account connects to the X account of the same name. Tokens are encrypted on this server and refresh on their own.{{end}}</div></div></div>
 {{template "settabs" "accounts"}}
 {{if not .Data.Enabled}}<div class="hint warn mb10" data-xoff>{{icon "warn"}}<span><b>Connecting is off.</b> This server has no X client id. Set <span class="mono">{{.Data.EnvID}}</span> and <span class="mono">{{.Data.EnvSecret}}</span> (or <span class="mono">{{.Data.EnvSecretFile}}</span>) in the server's environment and restart. Register this callback URL in the X developer console: <span class="mono brk">{{.Data.Callback}}</span></span></div>{{end}}
 {{$csrf := .CSRF}}{{$on := .Data.Enabled}}
@@ -28,4 +28,43 @@
 {{if not .Data.Rows}}<div class="hint neutral mb10" data-noaccts>{{icon "info"}}<span><b>No X accounts yet.</b> Add the X handle you post as, then connect it. Agents can propose drafts only for accounts added here.</span></div>{{end}}
 <form class="card pad mb10 row wrap g10" method="post" action="/settings/accounts" data-addacct><input type="hidden" name="csrf" value="{{$csrf}}"><label class="f m0 grow mw0" for="ahandle">Add an X account<input type="text" id="ahandle" name="handle" maxlength="16" placeholder="example_user" autocomplete="off" spellcheck="false" required></label><button class="btn pri">{{icon "at"}}Add account</button></form>
 <p class="tiny muted mt10">Access requested: {{.Data.Scopes}}. Callback URL: <span class="mono brk">{{.Data.Callback}}</span></p>
+{{if liOn}}
+<h2 class="mt14">LinkedIn</h2>
+<p class="sub mb10">A personal profile. The local id (li:name) is yours to pick. Connect signs in at LinkedIn and stores a 60-day access token. Company pages are not supported.</p>
+{{if not .Data.LIOn}}<div class="hint warn mb10" data-lioff>{{icon "warn"}}<span><b>Connecting is off.</b> This server has no LinkedIn client id. Set <span class="mono">{{.Data.LIEnvID}}</span> and <span class="mono">{{.Data.LIEnvSecret}}</span> (or <span class="mono">{{.Data.LIEnvSecretFile}}</span>) in the server's environment and restart. Register this callback URL on the LinkedIn app: <span class="mono brk">{{.Data.LICallback}}</span></span></div>{{end}}
+{{if .Data.LIVersionWarn}}<div class="hint warn mb10" data-liversion>{{icon "warn"}}<span>{{.Data.LIVersionWarn}}</span></div>{{end}}
+{{$lion := .Data.LIOn}}
+{{range .Data.LIRows}}{{$c := .Conn}}<section class="card pad mb10 liacct" data-li-account="{{.A.Handle}}" data-li-health="{{if .Health}}{{.Health}}{{else}}none{{end}}"><div class="row wrap g10">
+<span class="av li">{{.A.Initials}}</span><div class="grow mw0"><div class="handle">{{.Name}}</div><div class="small muted">{{.A.Handle}}{{if and .Health (ne .Health "reconnect")}} · Expires in {{.Days}} day{{if ne .Days 1}}s{{end}}{{end}}</div></div>
+{{if not $c}}<span class="row small muted g6 nowrap"><span class="dot"></span>Not connected</span>
+{{else if eq .Health "reconnect"}}<span class="row small g6 nowrap warnt"><span class="dot warn"></span>Needs reconnect</span>
+{{else if eq .Health "expiring"}}<span class="row small g6 nowrap warnt"><span class="dot warn"></span>Expires in {{.Days}} day{{if ne .Days 1}}s{{end}}</span>
+{{else}}<span class="row small g6 nowrap okt"><span class="dot on"></span>Connected</span>{{end}}
+</div>
+{{if not $c}}
+<div class="hint neutral mt12">{{icon "info"}}<span>Not connected, so nothing can post as {{.A.Handle}}. Connect opens LinkedIn to approve openid, profile and w_member_social.</span></div>
+<div class="xacts mt12">{{if $lion}}<form method="post" action="/settings/accounts/li/{{.Slug}}/connect"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn pri">{{icon "at"}}Connect</button></form>
+{{else}}<button class="btn" disabled aria-disabled="true">{{icon "at"}}Connect</button><span class="tiny muted">Needs a LinkedIn client id on the server</span>{{end}}</div>
+{{else}}
+<div class="tokm mt12"><div class="row"><span>Token</span><b class="t">{{.Days}} of 60 days left</b></div><div class="tokbar {{if eq .Health "reconnect"}}bad{{else if eq .Health "expiring"}}warn{{else}}ok{{end}}"><i class="w{{.Meter}}"></i></div></div>
+<dl class="kv mt12"><dt>Member</dt><dd>{{$c.Name}}</dd>
+<dt>Person</dt><dd class="mono brk">{{$c.PersonURN}}</dd>
+<dt>Connected</dt><dd>{{.Since}}</dd>
+<dt>Scopes</dt><dd class="chips0">{{range splitScopes $c.Scope}}<span class="chip">{{.}}</span> {{end}}</dd>
+<dt>Spacing</dt><dd>Min spacing: {{.Spacing}} · max 1/day</dd>
+<dt>API</dt><dd>LinkedIn API version {{.Version}}{{if .Stale}} <span class="warnt">{{.Stale}}</span>{{end}}</dd></dl>
+{{if .After}}<div class="hint warn mt12">{{icon "warn"}}<span>{{.After}} draft{{if ne .After 1}}s are{{else}} is{{end}} scheduled after this token expires. Renew it, or move {{if eq .After 1}}that draft{{else}}those drafts{{end}} earlier.</span></div>{{end}}
+<form class="mt12" method="post" action="/settings/accounts/li/{{.Slug}}/terms"><input type="hidden" name="csrf" value="{{$csrf}}"><label class="f" for="terms-{{.Slug}}">Banned terms<textarea id="terms-{{.Slug}}" name="terms" rows="2" placeholder="One phrase per line">{{range .Terms}}{{.}}
+{{end}}</textarea></label><div class="chips0 mt6">{{range .Terms}}<span class="chip">{{.}}</span> {{end}}</div><button class="btn mt8" data-primary-submit>Save banned terms</button></form>
+{{if eq .Health "reconnect"}}<div class="hint bad mt12">{{icon "warn"}}<span>This access token can no longer be used{{if $c.LastError}}: {{$c.LastError}}{{end}}. Nothing can post as {{.A.Handle}} until you reconnect.</span></div>{{else if eq .Health "expiring"}}<div class="hint warn mt12">{{icon "warn"}}<span>Expires in {{.Days}} day{{if ne .Days 1}}s{{end}}. Renew it before it runs out. LinkedIn access tokens last 60 days.</span></div>{{else}}<div class="hint neutral mt12">{{icon "info"}}<span>Expires in {{.Days}} days. LinkedIn access tokens last 60 days and are not refreshed on their own.</span></div>{{end}}
+<div class="xacts mt12">
+{{if $lion}}<form method="post" action="/settings/accounts/li/{{.Slug}}/connect"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn{{if or (eq .Health "expiring") (eq .Health "reconnect")}} pri{{end}}">{{if eq .Health "reconnect"}}Reconnect{{else}}Renew{{end}}</button></form>{{else}}<button class="btn" disabled aria-disabled="true">Renew</button>{{end}}
+<form method="post" action="/settings/accounts/li/{{.Slug}}/disconnect" data-confirm="Disconnect {{.A.Handle}}? xpost deletes the LinkedIn tokens stored here."><input type="hidden" name="csrf" value="{{$csrf}}"><button class="btn danger">Disconnect</button></form>
+</div>
+{{end}}
+</section>{{end}}
+{{if not .Data.LIRows}}<div class="hint neutral mb10" data-noli>{{icon "info"}}<span><b>No LinkedIn accounts yet.</b> Add a short id, then connect the personal profile that should post as it.</span></div>{{end}}
+<form class="card pad mb10 row wrap g10" method="post" action="/settings/accounts/li" data-addli><input type="hidden" name="csrf" value="{{$csrf}}"><label class="f m0 grow mw0" for="lihandle">Add a LinkedIn account<input type="text" id="lihandle" name="handle" maxlength="33" placeholder="alex" autocomplete="off" spellcheck="false" required></label><button class="btn pri">{{icon "at"}}Add LinkedIn account</button></form>
+<p class="tiny muted mt10">Access requested: {{.Data.LIScopes}}. Callback URL: <span class="mono brk">{{.Data.LICallback}}</span></p>
+{{end}}
 {{end}}

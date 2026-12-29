@@ -306,7 +306,7 @@ type Due struct {
 // never due: the owner posts them by hand on x.com.
 func (s *Store) DueDrafts(ctx context.Context, now time.Time) ([]Due, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT d.id, d.version, d.status, d.account, d.lease_until, d.scheduled_at FROM drafts d JOIN accounts a ON a.handle = d.account
-		WHERE d.kind = 'x' AND NOT EXISTS (SELECT 1 FROM draft_replies rp WHERE rp.draft_id = d.id) AND a.paused = 0 AND ((d.status = 'approved' AND d.scheduled_at <= ?
+		WHERE d.kind = 'x' AND d.network = 'x' AND NOT EXISTS (SELECT 1 FROM draft_replies rp WHERE rp.draft_id = d.id) AND a.paused = 0 AND ((d.status = 'approved' AND d.scheduled_at <= ?
 			AND (d.promotes IS NULL OR EXISTS (SELECT 1 FROM drafts b JOIN blog_posts bp ON bp.draft_id = b.id
 				WHERE b.id = d.promotes AND b.status = 'posted' AND COALESCE(bp.published_url, '') != ''))) OR (d.status = 'posting' AND d.lease_until <= ?))
 		ORDER BY d.scheduled_at, d.id`, now.Unix(), now.Unix())
@@ -387,8 +387,13 @@ func (s *Store) Unclaim(ctx context.Context, id int64, why string) error {
 	return err
 }
 
-// FinishDraft sets a posting draft to posted or failed and drops its lease.
+// FinishDraft sets a posting X draft to posted or failed and drops its lease.
 func (s *Store) FinishDraft(ctx context.Context, id int64, status, errText string) error {
+	return s.finishNetwork(ctx, id, NetworkX, status, errText)
+}
+
+// finishNetwork marks a posting draft of one network posted or failed.
+func (s *Store) finishNetwork(ctx context.Context, id int64, network, status, errText string) error {
 	if status != StatusPosted && status != StatusFailed {
 		return ErrBadInput
 	}
@@ -398,7 +403,7 @@ func (s *Store) FinishDraft(ctx context.Context, id int64, status, errText strin
 	}
 	defer tx.Rollback()
 	now := s.now()
-	res, err := tx.ExecContext(ctx, `UPDATE drafts SET status = ?, error = ?, lease_until = 0, updated_at = ? WHERE id = ? AND status = 'posting' AND kind = 'x'`, status, errText, now, id)
+	res, err := tx.ExecContext(ctx, `UPDATE drafts SET status = ?, error = ?, lease_until = 0, updated_at = ? WHERE id = ? AND status = 'posting' AND kind = 'x' AND network = ?`, status, errText, now, id, network)
 	if err != nil {
 		return err
 	}
@@ -440,7 +445,7 @@ func (s *Store) Interrupted(ctx context.Context, id int64) ([]int, error) {
 // with an id or was never sent. A lease that has not lapsed may belong to
 // a process still shutting down, so it is left for a later run.
 func (s *Store) Reconcile(ctx context.Context, now time.Time) (review, resumable int, err error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM drafts WHERE kind = 'x' AND status = 'posting' AND lease_until <= ?`, now.Unix())
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM drafts WHERE kind = 'x' AND network = 'x' AND status = 'posting' AND lease_until <= ?`, now.Unix())
 	if err != nil {
 		return 0, 0, err
 	}
@@ -499,7 +504,11 @@ func (s *Store) RetryDraft(ctx context.Context, u *User, id int64, version int) 
 	var unknown int
 	tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM post_log WHERE draft_id = ? AND example = 0 AND status IN ('unknown','posting')`, id).Scan(&unknown)
 	if unknown > 0 {
-		return &ConflictError{Msg: "A part may already be on X. Mark it posted or not posted first."}
+		msg := "A part may already be on X. Mark it posted or not posted first."
+		if net, err := s.AccountNetwork(ctx, r.account); err == nil && net == NetworkLinkedIn {
+			msg = "A post may already be on LinkedIn. Mark it posted or not posted first."
+		}
+		return &ConflictError{Msg: msg}
 	}
 	now := s.now()
 	if _, err := tx.ExecContext(ctx, `UPDATE drafts SET status = 'posting', lease_until = 0, attempts = 0, error = '', updated_at = ? WHERE id = ?`, now, id); err != nil {
@@ -526,13 +535,27 @@ func (s *Store) ResolveUnknown(ctx context.Context, u *User, id int64, version, 
 	now := s.now()
 	var res sql.Result
 	if posted {
-		if postID == "" || len(postID) > 30 || strings.Trim(postID, "0123456789") != "" {
-			return badInput("Paste the post's link or its numeric id.")
+		cost := int64(0)
+		li := false
+		if net, err := s.AccountNetwork(ctx, r.account); err == nil && net == NetworkLinkedIn {
+			li = true
 		}
-		var hasURL int
-		tx.QueryRowContext(ctx, `SELECT has_url FROM post_log WHERE draft_id = ? AND part = ? AND status = 'unknown'`, id, part).Scan(&hasURL)
+		if li {
+			urn, feed, ok := linkedInShare(postID, url)
+			if !ok {
+				return badInput("Paste the LinkedIn post link or its urn:li:share id.")
+			}
+			postID, url = urn, feed
+		} else {
+			if postID == "" || len(postID) > 30 || strings.Trim(postID, "0123456789") != "" {
+				return badInput("Paste the post's link or its numeric id.")
+			}
+			var hasURL int
+			tx.QueryRowContext(ctx, `SELECT has_url FROM post_log WHERE draft_id = ? AND part = ? AND status = 'unknown'`, id, part).Scan(&hasURL)
+			cost = s.PartCost(hasURL == 1)
+		}
 		res, err = tx.ExecContext(ctx, `UPDATE post_log SET status = 'posted', post_id = ?, url = ?, error = '', cost_micros = ? WHERE draft_id = ? AND part = ? AND status = 'unknown'`,
-			postID, url, s.PartCost(hasURL == 1), id, part)
+			postID, url, cost, id, part)
 	} else {
 		res, err = tx.ExecContext(ctx, `UPDATE post_log SET status = 'failed', error = 'You confirmed it did not post.' WHERE draft_id = ? AND part = ? AND status = 'unknown'`, id, part)
 	}
@@ -669,9 +692,10 @@ func (s *Store) MonthSpend(ctx context.Context, loc *time.Location, now time.Tim
 	sp.CapCents, sp.CapSet = s.CapCents(ctx)
 	var ex int
 	err := s.DB.QueryRowContext(ctx, `SELECT
-		COALESCE(SUM(status IN ('posted','unknown','posting') AND has_url = 0), 0), COALESCE(SUM(status IN ('posted','unknown','posting') AND has_url = 1), 0),
-		COALESCE(SUM(status IN ('unknown','posting')), 0), COALESCE(SUM(status = 'failed'), 0), COALESCE(MAX(example), 0)
-		FROM post_log WHERE at >= ? AND at < ?`, start.Unix(), end.Unix()).Scan(&sp.Posts, &sp.LinkPosts, &sp.UnknownParts, &sp.FailedParts, &ex)
+		COALESCE(SUM(p.status IN ('posted','unknown','posting') AND p.has_url = 0), 0), COALESCE(SUM(p.status IN ('posted','unknown','posting') AND p.has_url = 1), 0),
+		COALESCE(SUM(p.status IN ('unknown','posting')), 0), COALESCE(SUM(p.status = 'failed'), 0), COALESCE(MAX(p.example), 0)
+		FROM post_log p LEFT JOIN drafts d ON d.id = p.draft_id
+		WHERE p.at >= ? AND p.at < ? AND COALESCE(d.network, 'x') != 'linkedin'`, start.Unix(), end.Unix()).Scan(&sp.Posts, &sp.LinkPosts, &sp.UnknownParts, &sp.FailedParts, &ex)
 	if err != nil {
 		return sp, err
 	}
@@ -683,7 +707,7 @@ func (s *Store) MonthSpend(ctx context.Context, loc *time.Location, now time.Tim
 	sp.Example = ex == 1 || mc.example == 1
 	sp.Micros = s.Rates.cost(sp.Posts, sp.LinkPosts, mc)
 	var pp, pl int
-	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(has_url = 0), 0), COALESCE(SUM(has_url = 1), 0) FROM post_log WHERE status IN ('posted','unknown') AND at >= ? AND at < ?`, prev.Unix(), start.Unix()).Scan(&pp, &pl)
+	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(p.has_url = 0), 0), COALESCE(SUM(p.has_url = 1), 0) FROM post_log p LEFT JOIN drafts d ON d.id = p.draft_id WHERE p.status IN ('posted','unknown') AND p.at >= ? AND p.at < ? AND COALESCE(d.network, 'x') != 'linkedin'`, prev.Unix(), start.Unix()).Scan(&pp, &pl)
 	if err != nil {
 		return sp, err
 	}

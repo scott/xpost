@@ -76,7 +76,7 @@
 {{if $b.PubOpen}}{{template "pubconfirm" .}}{{end}}
 </article>{{end}}
 
-{{define "settabs"}}{{/* the Settings tab bar: "general", "accounts" or "blogs" marks the current tab. Every Settings page and sub-page renders it. */}}<nav class="stabs" aria-label="Settings"><a href="/settings"{{if eq . "general"}} class="on" aria-current="page"{{end}}>General</a><a href="/settings/accounts"{{if eq . "accounts"}} class="on" aria-current="page"{{end}}>X accounts</a>{{if blogsOn}}<a href="/settings/blogs"{{if eq . "blogs"}} class="on" aria-current="page"{{end}}>Blogs</a>{{end}}<a href="/settings#hooksh">Rewrite webhooks</a></nav>{{end}}
+{{define "settabs"}}{{/* the Settings tab bar: "general", "accounts" or "blogs" marks the current tab. Every Settings page and sub-page renders it. */}}<nav class="stabs" aria-label="Settings"><a href="/settings"{{if eq . "general"}} class="on" aria-current="page"{{end}}>General</a><a href="/settings/accounts"{{if eq . "accounts"}} class="on" aria-current="page"{{end}}>{{if liOn}}Accounts{{else}}X accounts{{end}}</a>{{if blogsOn}}<a href="/settings/blogs"{{if eq . "blogs"}} class="on" aria-current="page"{{end}}>Blogs</a>{{end}}<a href="/settings#hooksh">Rewrite webhooks</a></nav>{{end}}
 
 {{define "levelsel"}}<select name="{{.N}}" aria-label="{{.L}}"><option value="block"{{if eq .V "block"}} selected{{end}}>Block</option><option value="warn"{{if eq .V "warn"}} selected{{end}}>Warn</option></select>{{end}}
 
