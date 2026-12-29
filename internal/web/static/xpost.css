@@ -1,7 +1,7 @@
 /* xpost. Tokens and components follow Sol's mocks (design/NOTES.md). */
 *{box-sizing:border-box}
 :root{--bg:#f5f6f8;--surface:#fff;--sunk:#eef0f3;--line:#e3e6eb;--line2:#d5d9e0;--ink:#121826;--ink2:#374151;--muted:#6b7280;--faint:#9aa1ad;
---accent:#2f5fd0;--accent-ink:#2449a8;--tint:#e9effc;--ok:#157a3d;--ok-t:#e6f4ea;--warn:#a65a06;--warn-t:#fdf2e1;--bad:#c0352d;--bad-t:#fcebea;
+--accent:#2f5fd0;--accent-ink:#2449a8;--tint:#e9effc;--ok:#157a3d;--ok-t:#e6f4ea;--warn:#a65a06;--warn-t:#fdf2e1;--bad:#c0352d;--bad-t:#fcebea;--now:#e11d48;
 --sm:#2b3445;--jg:#0f766e;--tabh:58px}
 html,body{margin:0}
 body{font-family:-apple-system,"SF Pro Text","Segoe UI",Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased}
@@ -64,6 +64,7 @@ form{margin:0}
 
 /* Desktop shell */
 .d{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;background:linear-gradient(to right,#fbfbfc 231px,var(--line) 231px,var(--line) 232px,var(--bg) 232px)}
+.d>.col{min-width:0}
 .side{background:#fbfbfc;border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
 .brand{display:flex;align-items:center;gap:9px;font-weight:750;font-size:16px;padding:2px 8px 18px;color:var(--ink)}
 .brand:hover{text-decoration:none}
@@ -328,8 +329,56 @@ ins{background:#e6f4ea;color:#0f5a2c;text-decoration:none;border-radius:3px;padd
 .slab{font-size:11.5px;font-weight:650;fill:var(--ink2);font-variant-numeric:tabular-nums}
 .sfx{fill:var(--muted)}.sfx.bad{fill:var(--bad)}
 .sempty{font-size:12px;font-style:italic;fill:var(--faint);paint-order:stroke;stroke:var(--surface);stroke-width:6px}
-.det{padding:16px 18px;margin-top:16px}
-.deth{display:flex;align-items:baseline;gap:10px;margin-bottom:10px;flex-wrap:wrap}.deth h3{font-size:15px}
+.det{padding:0;margin-top:16px;overflow:hidden}
+.deth{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:14px 16px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.deth .dtitle{flex:1 1 280px;min-width:240px}
+.deth h3{font-size:15px}
+.deth .meta{color:var(--muted);font-size:12.5px;margin-top:2px}
+.deth .acts{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-left:auto}
+.deth .acts .btn{flex:none;width:auto;min-width:156px}
+.deth .acts [hidden]{display:none!important}
+.btn.backnow{border-color:#c9d6f5;color:var(--accent-ink);background:#f3f6fd}
+.pillnow{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;padding:0 12px;border-radius:999px;background:#ffe4e8;color:#9f1239;font-size:12.5px;font-weight:700;flex:none;white-space:nowrap;min-width:176px}
+.pillnow i{width:8px;height:8px;border-radius:50%;background:var(--now);box-shadow:0 0 0 3px rgba(225,29,72,.25);flex:none}
+.daybody{display:flex;min-width:0}
+.daylabs{flex:none;width:180px;border-right:1px solid var(--line);background:var(--surface);z-index:2}
+.axpad{height:28px;border-bottom:1px solid var(--line);display:flex;align-items:flex-end;padding:0 10px 6px;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+/* Height is the in-flow spacer SVG's height attribute (the lane's pixel
+   height). The typed CSS attr function is not in released Safari, and a
+   browser that skips it also skips the fallback, so a label would collapse
+   onto the text. */
+.daywho{position:relative;font-weight:650;font-size:13px;min-width:0;box-shadow:inset 0 -1px 0 var(--line)}
+.dayspacer{display:block;width:100%}
+.wholab{position:absolute;inset:0;display:flex;gap:8px;align-items:center;padding:0 10px;min-width:0}
+.daywho .hn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.daywho:not([data-rows="1"]) .wholab{align-items:flex-start;padding-top:14px}
+.sbrad{display:none;height:18px;background:#dfe3ea;border-top:1px solid var(--line2)}
+.js .sbrad{display:block}
+.scrollwrap{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:linear-gradient(180deg,#fafbfd,#fff 80px)}
+.dayempty{position:absolute;left:0;right:0;top:42%;margin:0;text-align:center;pointer-events:none;font-size:12px;font-style:italic;color:var(--faint);z-index:1}
+.dayscroll{min-width:0;overflow-x:scroll;overflow-y:hidden;scrollbar-color:#5b6472 #dfe3ea}
+.dayscroll:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.js .dayscroll{scrollbar-width:none}
+.js .dayscroll::-webkit-scrollbar{height:0;display:none}
+.daytrack{display:block}
+.daybar{display:none;width:100%;height:18px;background:#dfe3ea;border-top:1px solid var(--line2);cursor:pointer;touch-action:none}
+.js .daybar{display:block}
+.sbthumb{fill:#5b6472;stroke:#4b5563;stroke-width:1}
+.dax{font-size:11px;fill:var(--faint);font-variant-numeric:tabular-nums}
+.dax.hr{fill:var(--ink2);font-weight:650}
+.sgl.hr{stroke:#d5d9e0}
+.dwin{stroke:#c9d6f5;stroke-width:1}
+.dwin.ap{fill:#f3f6fd}.dwin.pe{fill:#fffaf2;stroke:#e0b06b;stroke-width:1.5}.dwin.co,.dwin.fa{fill:#fdf1f0;stroke:#e39a94;stroke-width:1.5}.dwin.po{fill:#f1faf4;stroke:#b7dcc4}
+.dwinh{stroke:none;pointer-events:none}
+.dwinb.ap{fill:var(--accent)}.dwinb.pe{fill:var(--warn)}.dwinb.co,.dwinb.fa{fill:var(--bad)}.dwinb.po{fill:var(--ok)}
+.dchip{fill:#fff;stroke:#c9d6f5;stroke-width:1.5}
+.dchip.pe{stroke:#e0b06b}.dchip.co,.dchip.fa{stroke:#e39a94}.dchip.po{stroke:#b7dcc4}
+.dchip.gh{fill:#fff;stroke:var(--line2);stroke-width:1.5;stroke-dasharray:5 3}
+.dchipt{font-size:12px;font-weight:700;fill:var(--ink);font-variant-numeric:tabular-nums}
+.dchipt.gh{fill:var(--muted)}
+.nowl{stroke:var(--now);stroke-width:2}.nowd{fill:var(--now)}.nowbg{fill:#ffe4e8}.nowtx{fill:#9f1239;font-size:10.5px;font-weight:800}
+.dayscroll a:focus-visible rect{stroke:var(--accent);stroke-width:2}
+.daynote{padding:8px 16px 12px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);background:#fafbfd}
 .dlane{border-top:1px solid var(--line)}
 .swho{padding:12px 6px 12px 0;display:flex;gap:8px;align-items:flex-start;font-weight:650;font-size:13px;min-width:0;overflow-wrap:anywhere}
 .scd{fill:#f3f6fd;stroke:#c9d6f5;stroke-width:1}

@@ -444,13 +444,50 @@ func formVersion(r *http.Request) int {
 	return v
 }
 
-// back is where an action returns: a same-site /queue URL from the form, or
-// the queue.
+// back is where a queue action returns: a same-site /queue URL from the form,
+// or the queue. Schedule returns are not accepted here, so a queue approve
+// or reject cannot be pointed at the calendar.
 func back(r *http.Request) string {
 	if b := r.PostFormValue("return"); strings.HasPrefix(b, "/queue") && !strings.HasPrefix(b, "//") {
 		return b
 	}
 	return "/queue"
+}
+
+// safeNext accepts only a same-site queue or schedule path. Anything else,
+// including an absolute URL, is the queue.
+func safeNext(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Opaque != "" || strings.Contains(u.Path, "..") || strings.ContainsAny(u.Path, "\\") {
+		return "/queue"
+	}
+	if u.Path != "/queue" && u.Path != "/schedule" {
+		return "/queue"
+	}
+	if u.RawQuery == "" {
+		return u.Path
+	}
+	return u.Path + "?" + u.RawQuery
+}
+
+// requestNext is the reschedule form's return: the query on GET, the hidden
+// field on POST. Queue-origin forms keep returning to the queue.
+func requestNext(r *http.Request) string {
+	raw := r.URL.Query().Get("return")
+	if r.Method == http.MethodPost {
+		if f := r.PostFormValue("return"); f != "" {
+			raw = f
+		}
+	}
+	if raw == "" {
+		return "/queue"
+	}
+	return safeNext(raw)
+}
+
+func isSchedule(next string) bool {
+	u, err := url.Parse(next)
+	return err == nil && u.Path == "/schedule"
 }
 
 func withFlash(to, flash string) string {
@@ -698,7 +735,11 @@ func (s *Server) showReschedule(w http.ResponseWriter, r *http.Request, u *store
 	loc := s.zone(r)
 	accts := s.accountMap(r)
 	p := s.newPage(r, u)
+	next := requestNext(r)
 	p.Nav, p.Title, p.Back = "queue", "Reschedule", "/queue"
+	if isSchedule(next) {
+		p.Back = next
+	}
 	p.Error = msg
 	if d.IsBlog() {
 		// Blog posts have no 15 minute spacing and no slot picker.
@@ -708,8 +749,11 @@ func (s *Server) showReschedule(w http.ResponseWriter, r *http.Request, u *store
 		p.Data = map[string]any{"Card": s.card(r, d, accts, loc), "When": s.when(at, loc), "Slots": s.slots(r, d, at, loc),
 			"Spacing": s.spacingNote(r, d, at, loc), "Conflicts": s.conflicts(r, d, at, loc), "Editable": d.Status == store.StatusPending || d.Status == store.StatusApproved, "V": d.Version, "ZoneName": loc.String()}
 	}
+	data := p.Data.(map[string]any)
+	data["Return"] = next
+	data["ScheduleBack"] = isSchedule(next)
 	if v := formVersion(r); r.Method == http.MethodPost && v > 0 && status == http.StatusOK {
-		p.Data.(map[string]any)["V"] = v
+		data["V"] = v
 	}
 	s.render(w, status, "reschedule", "app", p)
 }
@@ -766,13 +810,22 @@ func (s *Server) rescheduleSubmit(w http.ResponseWriter, r *http.Request, u *sto
 	}
 	flash := "moved"
 	if approve {
+		flash = "approved"
+	} else if d.Status == store.StatusApproved {
+		flash = "pending"
+	}
+	// A move that started on the schedule returns there, with the post id so
+	// the day can offer Show moved post instead of jumping. Queue-origin
+	// moves keep the queue landing, including approve's next-pending step.
+	if dest := requestNext(r); isSchedule(dest) {
+		http.Redirect(w, r, withQuery(withQuery(dest, "done", flash), "moved", strconv.FormatInt(id, 10)), http.StatusSeeOther)
+		return
+	}
+	if approve {
 		if fresh, e := s.st.Draft(ctx, id); e == nil {
 			http.Redirect(w, r, s.approvedLanding(ctx, r, fresh, next), http.StatusSeeOther)
 			return
 		}
-		flash = "approved"
-	} else if d.Status == store.StatusApproved {
-		flash = "pending"
 	}
 	http.Redirect(w, r, withFlash(back(r), flash), http.StatusSeeOther)
 }

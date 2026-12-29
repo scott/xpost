@@ -118,22 +118,25 @@ func TestScheduleRangeWidens(t *testing.T) {
 	}
 }
 
-// The zoom panel shows the selected day's first conflict on a 15-minute
-// grid with the hint, the Move-to link into the reschedule flow, and a
-// ghost "Next free" block at the suggested time.
+// The day panel is the whole local day. The 9:15 conflict keeps its hint,
+// the Move-to link, and a ghost "Next free" chip, and a post outside the
+// old 150-minute window (2:00 PM) is on the same track.
 func TestScheduleZoomConflictHint(t *testing.T) {
 	_, c, ids := mockWeek(t)
 	b := c.get("/schedule?from=2026-06-02").body
-	mustHave(t, b, `id="zoom"`, "<h3>Tue, Jun 2 · 8:30 to 11:00 AM</h3>", "15-minute grid. Each block is a post plus its 15-minute no-post window.")
-	// axis every 15 minutes
-	mustHave(t, b, `text-anchor="start">8:30</text>`, `<text x="40.000%" y="14" text-anchor="middle">9:30</text>`, `text-anchor="end">11:00</text>`)
-	move := "/drafts/" + itoa(ids["jg915"]) + "/reschedule?date=2026-06-02&amp;time=09:20"
+	mustHave(t, b, `id="zoom"`, "<h3>Tue, Jun 2 · full day · UTC</h3>",
+		"15-minute grid. Hatched window is the 15-minute reservation. Chip is the post label only.",
+		"Full local day, midnight to midnight. Account labels stay put while you scroll.",
+		`data-day-scroller`, `data-span="1440"`, `data-noon="720"`, `data-today="0"`, `tabindex="0"`,
+		`role="region"`, ">Go to today</a>")
+	mustHave(t, b, `text-anchor="start">12 AM</text>`, `<text class="dax" x="640" y="18" text-anchor="middle">:30</text>`, `text-anchor="end">12 AM</text>`)
+	move := "/drafts/" + itoa(ids["jg915"]) + "/reschedule?date=2026-06-02&amp;time=09:20&amp;return=%2Fschedule%3Ffrom%3D2026-06-02"
 	mustHave(t, b, `>10 min after 9:05. Needs 15. <a href="`+move+`"><tspan class="smv">Move to 9:20 AM</tspan></a></text>`)
-	// cards: 9:05 in row 1, the conflict in row 2 (y=60), the ghost in row 3 (y=112)
-	mustHave(t, b, `<rect class="scd ap" x="23.333%" y="8" width="9.333%" height="44"`, `<rect class="scd co" x="30.000%" y="60"`, `<rect class="scd gh" x="33.333%" y="112"`, ">Next free</text>")
-	mustHave(t, b, `<line class="sbr" x1="23.333%" x2="30.000%" y1="59" y2="59"/>`)
-	// gap text between @sample_writer's 9:00 and 10:30
-	mustHave(t, b, ">90 min to next post</text>")
+	// 9:05 (x=2325) and the conflict (x=2368) stack; the hatch is 64px and the chip is wider.
+	mustHave(t, b, `<rect class="dwin ap" x="2325" y="110" width="64" height="36"`, `<rect class="dwin co" x="2368" y="162" width="64" height="36"`, ">9:20 AM · Next free</text>", ">2:00 PM · Single</text>")
+	if strings.Contains(b, `class="dchip ap" x="2329" y="114" width="64"`) {
+		t.Error("chip width copied the 15-minute hatch")
+	}
 	// phone: banner with the same Move-to, chips for all 7 days, later list
 	mustHave(t, b, "<b>1 conflict.</b> @sample_maker 9:15 AM is 10 min after 9:05. Needs 15.", `<a href="`+move+`"><b>Move to 9:20</b></a>`, "Later Tuesday")
 	if n := strings.Count(b, `class="pdc`); n != 7 {
@@ -179,15 +182,19 @@ func TestScheduleDaySelection(t *testing.T) {
 	e.approveNow(e.propose(sec, jg, at(4, 14, 0), "Example Thu C"))
 	e.approveNow(e.propose(sec, jg, at(4, 8, 0), "Example Thu early"))
 	for q, want := range map[string]string{
-		"":                "<h3>Tue, Jun 2 · 8:30 to 11:00 AM</h3>",
-		"&day=2026-07-01": "<h3>Tue, Jun 2 · 8:30 to 11:00 AM</h3>",
-		"&day=2026-06-04": "<h3>Thu, Jun 4 · 12:30 to 3:00 PM</h3>", // busiest window
-		"&day=2026-06-05": "<h3>Fri, Jun 5</h3>",
+		"":                "<h3>Tue, Jun 2 · full day · UTC</h3>",
+		"&day=2026-07-01": "<h3>Tue, Jun 2 · full day · UTC</h3>",
+		"&day=2026-06-04": "<h3>Thu, Jun 4 · full day · UTC</h3>",
+		"&day=2026-06-05": "<h3>Fri, Jun 5 · full day · UTC</h3>",
 	} {
 		b := c.get("/schedule?from=2026-06-02" + q).body
 		mustHave(t, b, want)
 		if q == "&day=2026-06-05" {
-			mustHave(t, b, "No posts scheduled. Pick another day above.", `class="pdc on" href="/schedule?from=2026-06-02&amp;day=2026-06-05" aria-current="date"`)
+			mustHave(t, b, `class="dayempty">No posts scheduled</p>`, `data-span="1440"`, `data-day-scroller`, `class="pdc on" href="/schedule?from=2026-06-02&amp;day=2026-06-05" aria-current="date"`)
+		}
+		if q == "&day=2026-06-04" {
+			// 8:00 was outside the old window; 2:00 PM was inside it. Both are on the day.
+			mustHave(t, b, ">8:00 AM · Single</text>", ">2:00 PM · Single</text>")
 		}
 	}
 	// days link to themselves for the zoom, keeping the week
@@ -213,7 +220,7 @@ func TestSchedulePostedAndZone(t *testing.T) {
 	if !regexp.MustCompile(`/drafts/` + itoa(id) + `"><title>[^<]*</title><rect class="smk po" x="9.848%"`).MatchString(b) {
 		t.Error("posted marker missing or not at 9:05 local")
 	}
-	mustHave(t, b, ">9:05 AM</text>", "<h3>Tue, Jun 2 · 8:30 to 11:00 AM</h3>", "Jun 2 to Jun 8, Mountain Time.")
+	mustHave(t, b, ">9:05 AM</text>", "<h3>Tue, Jun 2 · full day · America/Denver</h3>", "Jun 2 to Jun 8, Mountain Time.")
 	if strings.Contains(b, ">3:05 PM<") {
 		t.Error("UTC time shown")
 	}

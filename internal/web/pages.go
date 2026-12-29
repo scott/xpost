@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -424,22 +425,22 @@ func (s *Server) tokenRevoke(w http.ResponseWriter, r *http.Request, u *store.Us
 
 // ---- Schedule ----
 //
-// The week grid, the zoom panel and the phone day view are inline SVG. The
-// CSP forbids style attributes, so positions are SVG geometry attributes
+// The week grid and the phone day view are inline SVG. The desktop day
+// panel is a full local day in its own scroller (see daytrack.go). The
+// CSP forbids style attributes, so positions are geometry attributes
 // (x, y, width, height: not styles) and every color lives in xpost.css.
 
 const (
-	schedDefFrom = 8 * 60  // default axis start, minutes after local midnight
-	schedDefTo   = 19 * 60 // default axis end
-	zoomSpan     = 150     // minutes shown in the desktop zoom panel
-	zoomLead     = 30      // minutes shown before the focus post
+	schedDefFrom = 8 * 60  // default week-axis start, minutes after local midnight
+	schedDefTo   = 19 * 60 // default week-axis end
+	zoomSpan     = 150     // minutes the phone day grid considers when it picks a focus
+	zoomLead     = 30      // minutes of context before that focus
 	phoneSpan    = 60      // minutes shown in the phone day grid (grows to fit)
 	phoneMaxSpan = 180
 	phonePx      = 4.6 // phone grid pixels per minute (15 min = 69px)
 	phoneTop     = 23
 	weekLaneH    = 30
 	weekTop      = 8
-	zoomRowH     = 52
 	weekTrackPx  = 800.0
 	labelCharPx  = 6.6
 )
@@ -459,8 +460,10 @@ type schedItem struct {
 	GapMin, NbMin            int
 	GapRel, GapRef           string
 	MoveHref, Move, MoveShrt string
-	MoveMin                  int    // -1 when the suggestion is another day
-	Wait                     string // promos: "waiting" (on its blog) or "held" (the blog failed)
+	MoveMin                  int       // -1 when the suggestion is another day
+	MoveAt                   time.Time // same-day suggestion, absolute; zero when it falls on another day
+	NbID                     int64     // nearest spacing neighbour, when this post is a conflict
+	Wait                     string    // promos: "waiting" (on its blog) or "held" (the blog failed)
 	WaitWhy                  string
 }
 
@@ -563,39 +566,6 @@ func promoWait(p, blog *store.Draft, now time.Time) (string, string) {
 		return "held", "blog publish failed"
 	}
 	return "", ""
-}
-
-type zoomCard struct {
-	X, W, Cls, Fill, Href, Time, Short, Title string
-	Y, TY, SY, BY                             int
-	Ghost                                     bool
-}
-
-type zoomText struct {
-	X, Anchor, Text, Link, Href string
-	DX, Y                       int
-	Bad                         bool
-}
-
-type zoomBracket struct {
-	X1, X2 string
-	Y1, Y2 int
-}
-
-type zoomLane struct {
-	Acct     store.Account
-	H        int
-	Cards    []zoomCard
-	Texts    []zoomText
-	Brackets []zoomBracket
-}
-
-type zoomView struct {
-	Title string
-	Ticks []schedTick
-	Lines []string
-	Lanes []zoomLane
-	Empty bool
 }
 
 type phoneCard struct {
@@ -847,8 +817,8 @@ func clusterText(c []*schedItem) (text, sfx string, bad bool) {
 	return text, sfx, bad
 }
 
-// zoomFocus is the minute the zoom panel centres on: the earlier post of the
-// day's first conflict, else the post that starts the busiest window.
+// zoomFocus is the minute the phone day grid opens on: the earlier post of
+// the day's first conflict, else the post that starts the busiest window.
 func zoomFocus(items []*schedItem) int {
 	for _, it := range items {
 		if it.Conflict {
@@ -882,109 +852,6 @@ func clampWin(start, span int) int {
 		start = 24*60 - span
 	}
 	return start
-}
-
-func (s *Server) buildZoom(day *schedDay, accts []store.Account) zoomView {
-	z := zoomView{Title: day.Label}
-	if len(day.items) == 0 {
-		z.Empty = true
-		return z
-	}
-	ws := clampWin(floor15(zoomFocus(day.items))-zoomLead, zoomSpan)
-	we := ws + zoomSpan
-	z.Title += " · " + clockOf(ws) + " to " + clockOf(we) + " " + ampm(we)
-	if ampm(ws) != ampm(we) {
-		z.Title = day.Label + " · " + clockOf(ws) + " " + ampm(ws) + " to " + clockOf(we) + " " + ampm(we)
-	}
-	if we == 24*60 {
-		z.Title = day.Label + " · " + clockOf(ws) + " " + ampm(ws) + " to midnight"
-	}
-	for m := ws; m <= we; m += 15 {
-		z.Ticks = append(z.Ticks, schedTick{X: pctAt(m, ws, zoomSpan), Label: clockOf(m), Anchor: edgeAnchor(m, ws, we)})
-		z.Lines = append(z.Lines, pctAt(m, ws, zoomSpan))
-	}
-	slotW := pctAt(ws+schedWin-1, ws, zoomSpan)
-	for _, a := range accts {
-		lane := zoomLane{Acct: a}
-		var mine []*schedItem
-		for _, it := range day.items {
-			if it.Acct == a.Handle {
-				mine = append(mine, it)
-			}
-		}
-		var rowEnd []int
-		place := func(min, minRow int) int {
-			for r := minRow; ; r++ {
-				if r >= len(rowEnd) {
-					rowEnd = append(rowEnd, min+schedWin)
-					return r
-				}
-				if rowEnd[r] <= min {
-					rowEnd[r] = min + schedWin
-					return r
-				}
-			}
-		}
-		rowOf := map[int64]int{}
-		for k, it := range mine {
-			if it.Min+schedWin <= ws || it.Min >= we {
-				continue
-			}
-			r := place(it.Min, 0)
-			rowOf[it.ID] = r
-			y := weekTop + r*zoomRowH
-			lane.Cards = append(lane.Cards, zoomCard{X: pctAt(it.Min, ws, zoomSpan), W: slotW, Y: y, TY: y + 18, SY: y + 34, BY: y + 7,
-				Cls: it.Cls, Fill: it.Fill, Href: fmt.Sprintf("/drafts/%d", it.ID), Time: it.Time, Short: it.Short, Title: "@" + it.Acct + " " + it.Time + " " + it.Status + ": " + it.Preview})
-			right := it.Min+schedWin > ws+zoomSpan*55/100
-			tx, anchor, dx := pctAt(it.Min+schedWin, ws, zoomSpan), "start", 8
-			if right {
-				tx, anchor, dx = pctAt(it.Min, ws, zoomSpan), "end", -8
-			}
-			if it.Conflict {
-				txt := zoomText{X: tx, Anchor: anchor, DX: dx, Y: y + 27, Bad: true,
-					Text: fmt.Sprintf("%d min %s %s. Needs %d.", it.GapMin, it.GapRel, it.GapRef, schedWin)}
-				if it.MoveHref != "" {
-					txt.Link, txt.Href = "Move to "+it.Move, it.MoveHref
-				}
-				lane.Texts = append(lane.Texts, txt)
-				if nr, ok := rowOf[nbID(mine, it)]; ok && nr < r && it.NbMin >= ws {
-					lo, hi := it.NbMin, it.Min
-					if hi < lo {
-						lo, hi = hi, lo
-					}
-					lane.Brackets = append(lane.Brackets, zoomBracket{X1: pctAt(lo, ws, zoomSpan), X2: pctAt(hi, ws, zoomSpan), Y1: y - 7, Y2: y - 1})
-				}
-				if it.MoveMin >= ws && it.MoveMin < we {
-					gr := place(it.MoveMin, r+1)
-					gy := weekTop + gr*zoomRowH
-					lane.Cards = append(lane.Cards, zoomCard{X: pctAt(it.MoveMin, ws, zoomSpan), W: slotW, Y: gy, TY: gy + 18, SY: gy + 34, BY: gy + 7,
-						Cls: "gh", Href: it.MoveHref, Time: it.Move, Short: "Next free", Title: "Next free slot for @" + it.Acct + ": " + it.Move, Ghost: true})
-				}
-			} else if k+1 < len(mine) {
-				nx := mine[k+1]
-				if gap := nx.Min - it.Min; gap >= 45 && nx.Min < we && !right {
-					lane.Texts = append(lane.Texts, zoomText{X: tx, Anchor: anchor, DX: dx, Y: y + 27, Text: fmt.Sprintf("%d min to next post", gap)})
-				}
-			}
-		}
-		rows := len(rowEnd)
-		if rows == 0 {
-			rows = 1
-		}
-		lane.H = weekTop + rows*zoomRowH + 4
-		z.Lanes = append(z.Lanes, lane)
-	}
-	return z
-}
-
-// nbID finds the id of the nearest neighbour of a conflicting item.
-func nbID(mine []*schedItem, it *schedItem) int64 {
-	for _, o := range mine {
-		if o.ID != it.ID && o.Min == it.NbMin {
-			return o.ID
-		}
-	}
-	return 0
 }
 
 func (s *Server) buildPhone(day *schedDay, accts []store.Account) phoneView {
@@ -1087,6 +954,10 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request, u *store.U
 			return "/schedule"
 		}
 		return "/schedule?" + strings.Join(v, "&")
+	}
+	if dest := s.focusDest(r, loc, start, end, kind, link); dest != "" {
+		http.Redirect(w, r, dest, http.StatusSeeOther)
+		return
 	}
 	drafts, err := s.st.Between(ctx, start, end)
 	if err != nil {
@@ -1191,6 +1062,7 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request, u *store.U
 					}
 				}
 				gap := d.ScheduledAt.Sub(nb.At)
+				it.NbID = nb.ID
 				it.GapRel = "after"
 				if gap < 0 {
 					it.GapRel, gap = "before", -gap
@@ -1207,10 +1079,11 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request, u *store.U
 					it.Move, it.MoveShrt = ml.Format("3:04 PM"), ml.Format("3:04")
 					if ml.Format("2006-01-02") == days[di].Date {
 						it.MoveMin = ml.Hour()*60 + ml.Minute()
+						it.MoveAt = mv
 					} else {
 						it.Move, it.MoveShrt = ml.Format("Mon 3:04 PM"), ml.Format("Mon 3:04")
 					}
-					it.MoveHref = fmt.Sprintf("/drafts/%d/reschedule?date=%s&time=%s", d.ID, ml.Format("2006-01-02"), ml.Format("15:04"))
+					it.MoveHref = fmt.Sprintf("/drafts/%d/reschedule?date=%s&time=%s&return=%s", d.ID, ml.Format("2006-01-02"), ml.Format("15:04"), url.QueryEscape(r.URL.RequestURI()))
 				}
 				conflicts++
 				days[di].Conflict = true
@@ -1386,6 +1259,31 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request, u *store.U
 	if days[sel].Date == q.Get("day") {
 		compose += "&day=" + days[sel].Date
 	}
+	// Go to today keeps this week when today is on it, and opens today's
+	// week otherwise. The script then centers that day on now.
+	todayKey := today.Format("2006-01-02")
+	todayHref := link(from, todayKey, kind)
+	if today.Before(start) || !today.Before(end) {
+		todayHref = link("", todayKey, kind)
+	}
+	zoom := buildDay(days[sel], accts, loc, s.st.Now(), s.cfg.Demo, todayHref)
+	if id, err := strconv.ParseInt(q.Get("focus"), 10, 64); err == nil && id > 0 {
+		if d, err := s.st.Draft(ctx, id); err == nil {
+			l := d.ScheduledAt.In(loc)
+			if l.Format("2006-01-02") == days[sel].Date {
+				mid := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, loc)
+				zoom.Focus = true
+				zoom.FocusMin = int(math.Round(d.ScheduledAt.Sub(mid).Minutes()))
+			}
+		}
+	}
+	if id, err := strconv.ParseInt(q.Get("moved"), 10, 64); err == nil && id > 0 {
+		zoom.MovedID = id
+		zoom.MovedOff = true
+		if d, err := s.st.Draft(ctx, id); err == nil {
+			zoom.MovedOff = d.ScheduledAt.In(loc).Format("2006-01-02") != days[sel].Date
+		}
+	}
 	p := s.newPage(r, u)
 	p.Nav, p.Title, p.NewPost = "schedule", "Schedule", compose
 	p.Data = map[string]any{
@@ -1395,7 +1293,7 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request, u *store.U
 		"Span": schedSpan(start, today, end),
 		"Prev": start.AddDate(0, 0, -7).Format("2006-01-02"), "NextWeek": end.Format("2006-01-02"),
 		"Accts": accts, "Ticks": ticks, "Grid": grid, "TrackH": weekTop + len(accts)*weekLaneH + 2, "Failed": failed,
-		"Sel": days[sel], "Zoom": s.buildZoom(days[sel], accts), "Phone": s.buildPhone(days[sel], accts), "NBlogs": nBlogs,
+		"Sel": days[sel], "Zoom": zoom, "Phone": s.buildPhone(days[sel], accts), "NBlogs": nBlogs,
 		"KindChips": kindChips, "Kind": kind, "BlogStats": len(blogs) > 0 && kind != store.KindX,
 		"NBlogPosts": bst.Total, "BlogLine": statLine(bst, "published"), "NPromos": pst.Total, "PromoLine": statLine(pst, "posted"),
 		"NWait": nWait, "FirstWait": firstWait, "NextBlog": nextBlogLabel, "NextBlogNote": nextBlogNote,
@@ -1403,6 +1301,30 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request, u *store.U
 	}
 	setLive(r, p, http.StatusOK, "schedule", seq)
 	s.render(w, http.StatusOK, "schedule", "app", p)
+}
+
+// focusDest sends Show moved post to the day the post is actually on.
+// An empty result means the requested day already holds it.
+func (s *Server) focusDest(r *http.Request, loc *time.Location, start, end time.Time, kind string, link func(string, string, string) string) string {
+	id, err := strconv.ParseInt(r.URL.Query().Get("focus"), 10, 64)
+	if err != nil || id <= 0 {
+		return ""
+	}
+	d, err := s.st.Draft(r.Context(), id)
+	if err != nil {
+		return ""
+	}
+	l := d.ScheduledAt.In(loc)
+	day := l.Format("2006-01-02")
+	if r.URL.Query().Get("day") == day {
+		return ""
+	}
+	from := start.Format("2006-01-02")
+	dayStart := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, loc)
+	if dayStart.Before(start) || !dayStart.Before(end) {
+		from = day
+	}
+	return link(from, day, kind) + "&focus=" + strconv.FormatInt(id, 10)
 }
 
 func ceilHour(m int) int { return (m + 59) / 60 * 60 }
