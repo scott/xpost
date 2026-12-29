@@ -154,6 +154,15 @@ from the environment or a file outside the repo.
 The monthly spend cap is not an env setting. The owner sets it in Settings.
 There is no default cap.
 
+### Structured logging (Ledge, optional)
+
+Logging to [Ledge](https://github.com/scott/ledge) is off by default. Set
+`LEDGE_INGEST_URL` (for example `https://logs.example.com/api/v1/batches`),
+`LEDGE_INGEST_TOKEN_FILE` (for example `/etc/xpost/ledge.token`), and
+optionally `LEDGE_ENV` to ship structured logs, HTTP request traces, and
+5xx/panic errors while keeping existing `stderr` output (including fail2ban
+auth lines) unchanged.
+
 ## Commands
 
 ```

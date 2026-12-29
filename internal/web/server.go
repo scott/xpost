@@ -64,16 +64,17 @@ type Config struct {
 	// Off by default: no LinkedIn routes, no Settings section, no demo seed.
 	// Slice 1 does not post. Compose, the queue and the dispatcher stay X-only.
 	LinkedInEnabled bool
-	LI              *liauth.Config // LinkedIn OAuth client; nil or no client id disables Connect
-	LIHTTP          *http.Client   // optional HTTP client for the LinkedIn endpoints (tests)
-	FailLog         io.Writer      // failed sign-in lines; default stderr
-	Log             io.Writer      // app log; default stderr
-	IPLimit         int            // failures per IP per window (default 20)
-	AccountLimit    int            // failures per account per window (default 8)
-	LimitWindow     time.Duration  // default 15m
-	X               *xauth.Config  // X OAuth client; nil or no client id disables Connect
-	XHTTP           *http.Client   // optional HTTP client for the X endpoints (tests)
-	Version         string         // build version reported by /healthz
+	LI              *liauth.Config                  // LinkedIn OAuth client; nil or no client id disables Connect
+	LIHTTP          *http.Client                    // optional HTTP client for the LinkedIn endpoints (tests)
+	FailLog         io.Writer                       // failed sign-in lines; default stderr
+	Log             io.Writer                       // app log; default stderr
+	WrapHandler     func(http.Handler) http.Handler // optional outer HTTP middleware
+	IPLimit         int                             // failures per IP per window (default 20)
+	AccountLimit    int                             // failures per account per window (default 8)
+	LimitWindow     time.Duration                   // default 15m
+	X               *xauth.Config                   // X OAuth client; nil or no client id disables Connect
+	XHTTP           *http.Client                    // optional HTTP client for the X endpoints (tests)
+	Version         string                          // build version reported by /healthz
 	// BlogWake, when set, asks the blog publisher to run now; it is set
 	// only when a publisher runs (slice 1: the fake one, -fake-poster).
 	// Without it Publish now is off.
@@ -260,7 +261,11 @@ func (s *Server) Handler() http.Handler {
 	top.Handle("/api/", s.apiRoutes())
 	top.HandleFunc("GET /healthz", s.healthz) // no session, no CSRF cookie
 	top.Handle("/", s.csrfProtect(mux))
-	return s.securityHeaders(top)
+	h := s.securityHeaders(top)
+	if s.cfg.WrapHandler != nil {
+		return s.cfg.WrapHandler(h)
+	}
+	return h
 }
 
 // healthz is the deploy health check: no auth, no cookies, nothing secret.

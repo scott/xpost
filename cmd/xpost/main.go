@@ -29,6 +29,8 @@ import (
 	// no /usr/share/zoneinfo, and XPOST_TZ or the owner's zone must still load.
 	_ "time/tzdata"
 
+	ledgesdk "github.com/scott/ledge/sdk"
+
 	"github.com/scott/xpost/internal/blog"
 	"github.com/scott/xpost/internal/blog/gander"
 	"github.com/scott/xpost/internal/blog/hookpub"
@@ -598,7 +600,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if !blogsOn && (blogLive || blogImport) {
 			return fail(fmt.Errorf("%s=1 or %s=1 needs %s=1 (blogs are an optional feature, off by default)", EnvBlogLive, EnvBlogImport, EnvBlogsEnabled))
 		}
-		bw := wireBlogs(st, mode, blogLive, blogImport, version, stderr)
+		var extraSecrets []string
+		if st.Key != nil {
+			extraSecrets = append(extraSecrets, st.Key.Encode())
+		}
+		if xcfg.ClientSecret != "" {
+			extraSecrets = append(extraSecrets, xcfg.ClientSecret)
+		}
+		if licfg != nil && licfg.ClientSecret != "" {
+			extraSecrets = append(extraSecrets, licfg.ClientSecret)
+		}
+		ledgeClient, err := ledgesdk.InitFromEnv("xpost", extraSecrets...)
+		if err != nil {
+			fmt.Fprintf(stderr, "xpost: ledge logging disabled: %v\n", err)
+		}
+		defer func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = ledgeClient.Shutdown(sctx)
+		}()
+		restoreLogs := ledgeClient.InstallDefault()
+		defer restoreLogs()
+		logOut := ledgeClient.NewLogWriter(stderr)
+
+		bw := wireBlogs(st, mode, blogLive, blogImport, version, logOut)
 		if !blogsOn {
 			bw.pub, bw.test, bw.importer = nil, nil, nil
 		}
@@ -614,7 +639,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		srv, err := web.New(st, web.Config{BaseURL: c.baseURL, RPID: *rpID, RPOrigin: *rpOrigin, SecureCookies: !*insecure, TrustProxy: *trustProxy, Location: loc, Demo: *demoBadge, BlogsEnabled: blogsOn, LinkedInEnabled: liOn, LI: licfg, X: xcfg, Version: version, Scheduler: mode, XstatsURL: xstats, BlogWake: wake, BlogTest: bw.test, BlogImport: bw.importer, ImportAllow: importAllowed})
+		srv, err := web.New(st, web.Config{BaseURL: c.baseURL, RPID: *rpID, RPOrigin: *rpOrigin, SecureCookies: !*insecure, TrustProxy: *trustProxy, Location: loc, Demo: *demoBadge, BlogsEnabled: blogsOn, LinkedInEnabled: liOn, LI: licfg, FailLog: logOut, Log: logOut, WrapHandler: ledgeClient.WrapHTTP, X: xcfg, Version: version, Scheduler: mode, XstatsURL: xstats, BlogWake: wake, BlogTest: bw.test, BlogImport: bw.importer, ImportAllow: importAllowed})
 		if err != nil {
 			return fail(err)
 		}
@@ -629,11 +654,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stderr, "xpost: blog import off (%s not 1)\n", EnvBlogImport)
 		}
-		sweepDone := startSweeper(ctx, st, stderr)
+		sweepDone := startSweeper(ctx, st, logOut)
 		var dispatchDone <-chan struct{}
 		switch mode {
 		case schedFake:
-			dispatchDone = startDispatcher(ctx, st, mode, srv.XManager(), loc, stderr, blogWake, blogPub)
+			dispatchDone = startDispatcher(ctx, st, mode, srv.XManager(), loc, logOut, blogWake, blogPub)
 			fmt.Fprintln(stderr, "xpost: fake poster on: approved, due drafts are marked posted with fake ids; nothing is sent to X")
 			if blogsOn {
 				if blogLive {
@@ -644,7 +669,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 
 		case schedOn:
-			dispatchDone = startDispatcher(ctx, st, mode, srv.XManager(), loc, stderr, blogWake, blogPub)
+			dispatchDone = startDispatcher(ctx, st, mode, srv.XManager(), loc, logOut, blogWake, blogPub)
 			fmt.Fprintf(stderr, "xpost: scheduler ON: approved, due drafts post to X (create-post host %s, media host %s)\n", hostOf(xcfg.PostURL), hostOf(xcfg.MediaURL))
 		}
 		if !rates.Known {
@@ -658,7 +683,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		var liDone <-chan struct{}
 		if liOn && liLive && (mode == schedOn || mode == schedFake) {
-			liDone = startLinkedIn(ctx, st, liBridge{p: &liauth.LIPoster{Store: st, Client: liauth.NewClient(licfg)}}, loc, stderr)
+			liDone = startLinkedIn(ctx, st, liBridge{p: &liauth.LIPoster{Store: st, Client: liauth.NewClient(licfg)}}, loc, logOut)
 		}
 		if liOn {
 			if liLive && (mode == schedOn || mode == schedFake) {
