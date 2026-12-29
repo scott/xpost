@@ -182,7 +182,7 @@ func (s *Server) showLIEdit(w http.ResponseWriter, r *http.Request, u *store.Use
 		"Conn": conn, "ConnName": connName, "Health": health, "Days": days,
 		"Events": evs, "Editable": editable, "Approved": d.Status == store.StatusApproved,
 		"Deletable": d.Status != store.StatusPosting && d.Status != store.StatusPosted,
-		"V": d.Version,
+		"V":         d.Version,
 	}
 	if v := formVersion(r); r.Method == http.MethodPost && v > 0 && !stale {
 		p.Data.(map[string]any)["V"] = v
