@@ -316,16 +316,27 @@ func (s *Store) CreateDraft(ctx context.Context, tok *AgentToken, nd NewDraft) (
 	return d, true, err
 }
 
-// AgentDraft returns one of the token's own drafts.
+// AgentDraft returns one of the token's own drafts, or an owner-written
+// draft that was explicitly sent to this token for a rewrite.
 func (s *Store) AgentDraft(ctx context.Context, tok *AgentToken, id int64) (*Draft, error) {
 	if tok == nil {
 		return nil, ErrNotFound
 	}
 	d, err := s.Draft(ctx, id)
-	if err != nil || d.TokenID != tok.ID {
+	if err != nil {
 		return nil, ErrNotFound
 	}
-	return d, nil
+	if d.TokenID == tok.ID {
+		return d, nil
+	}
+	if d.TokenID == 0 {
+		var n int
+		s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rewrite_requests WHERE draft_id = ? AND token_id = ?`, d.ID, tok.ID).Scan(&n)
+		if n > 0 {
+			return d, nil
+		}
+	}
+	return nil, ErrNotFound
 }
 
 // AgentDrafts lists the token's own drafts, newest first.

@@ -1,0 +1,73 @@
+{{define "content"}}{{$v := .Data}}{{$st := $v.St}}
+<a class="crumb crumb-d" href="{{$v.Back}}">{{icon "back"}}{{$v.BackLabel}}</a>
+<div class="ph"><div class="grow"><h1>New post</h1><div class="sub">Written by you, so it counts as approved when you schedule it.</div></div></div>
+{{template "composekinds" $v.Kinds}}
+{{if not $v.Blog}}<div class="card pad mw760"><p>No blogs yet.</p><p class="small muted mt6"><a href="/settings/blogs/new">Add a blog in Settings &gt; Blogs</a> to compose blog posts.</p></div>
+{{else}}{{$b := $v.BV}}
+<form id="bcf" method="post" action="/compose" enctype="multipart/form-data" data-compose data-back="{{$v.Back}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="kind" value="blog">
+<input type="hidden" name="nonce" value="{{$st.Nonce}}">
+<input type="hidden" name="from" value="{{$st.From}}">
+{{if $st.Cover}}<input type="hidden" name="cover_id" value="{{$st.Cover.ID}}"><input type="hidden" name="cover_ref" value="{{$st.Cover.Ref}}">{{end}}
+<button class="vh" name="op" value="check" tabindex="-1" aria-hidden="true">Check</button>
+<div class="beg">
+<div class="bemain">
+<section class="card pad">
+<div class="lbl">Blog</div>
+<div class="acctpick mt6">
+{{range $v.Blogs}}<label class="acctopt{{if .On}} on{{end}}"><input type="radio" name="blog_id" value="{{.ID}}"{{if .On}} checked{{end}} data-refresh><span class="sa s {{.Color}}" aria-hidden="true">{{icon "doc"}}</span><span>{{brk .Name}}</span>{{if eq .TestState "passed"}}<span class="dot on" title="Ready: last test passed"></span>{{else if eq .TestState "failed"}}<span class="dot bad" title="Test failed"></span>{{else}}<span class="dot" title="Untested"></span>{{end}}</label>{{end}}
+</div>
+<label class="f mt14" for="title">Title <span class="muted">(optional when expanding notes)</span></label>
+<textarea id="title" name="title" class="oneline" rows="2" maxlength="200" placeholder="Post title">{{$st.Title}}</textarea>
+<label class="f mt12" for="description">Description <span class="muted">(one line; required to schedule)</span></label>
+<textarea id="description" name="description" class="oneline" rows="2" maxlength="1000" placeholder="One-line summary">{{$st.Description}}</textarea>
+<label class="f mt12" for="slug">Slug <span class="muted">(optional)</span></label>
+<input type="text" id="slug" name="slug" class="kbd" maxlength="81" value="{{if $st.Slug}}/{{$st.Slug}}{{end}}" autocapitalize="none" spellcheck="false" placeholder="/auto-generated-from-title" aria-describedby="slugh">
+<div class="tiny muted mt6" id="slugh">Leave blank to generate from the title. Lowercase letters, digits and hyphens.</div>
+<label class="f mt12" for="tags">Tags <span class="muted">(comma separated)</span></label>
+<input type="text" id="tags" name="tags" maxlength="500" value="{{$st.Tags}}" placeholder="e.g. engineering, notes">
+</section>
+<section class="card pad mt12">
+<div class="row"><h2 class="grow">Body (Markdown)</h2>{{if $b}}<span class="chip {{$b.LintClass}}">{{if eq $b.LintClass "ok2"}}{{icon "check"}}{{else}}{{icon "warn"}}{{end}}{{$b.LintLabel}}</span>{{end}}</div>
+<div class="seg wseg mt10" role="group" aria-label="Body view"><button name="op" value="write" formnovalidate{{if not $st.Preview}} class="on" aria-pressed="true"{{end}}>Write</button><button name="op" value="preview" formnovalidate{{if $st.Preview}} class="on" aria-pressed="true"{{end}}>Preview</button></div>
+{{if $st.Preview}}<input type="hidden" name="markdown" value="{{$st.Markdown}}"><div class="pvb bepv">{{$v.Body}}</div>
+{{else}}<textarea id="markdown" name="markdown" class="kbd mdin" rows="16" aria-label="Body (Markdown)" placeholder="Write your post in Markdown, or jot down notes or a single statement and click Expand / Rewrite.">{{$st.Markdown}}</textarea>{{end}}
+<div class="row tiny muted mt6"><span class="grow">Do not start with a # title; the title field is used.</span>{{if $b}}<span class="t">{{$b.Words}}</span>{{end}}</div>
+{{if and $b $b.Findings}}<div class="lint{{if not $b.NErr}} lwarn{{end}}"><h4>{{icon "warn"}}{{$b.LintHead}}</h4>
+{{range $b.Findings}}<div class="lf"><span class="lsev {{.Sev}}">{{.Label}}</span><div class="grow">{{.Msg}}<span class="lq">{{.Before}}<mark{{if eq .Sev "w"}} class="w"{{end}}>{{.Hit}}</mark>{{.After}}</span></div></div>{{end}}</div>{{end}}
+</section>
+</div>
+<aside class="beside">
+<section class="card pad"><h2>Cover</h2>
+{{if $st.Cover}}<div class="becov"><img class="cover" src="/media/{{$st.Cover.Ref}}" alt="{{if $st.CoverAlt}}{{$st.CoverAlt}}{{else}}Cover image{{end}}"></div>
+<div class="mt8"><button class="btn ghost danger" name="op" value="rmcover" formnovalidate>{{icon "x"}}Remove cover</button></div>
+{{else}}<label class="f mt8" for="cover_file">Cover image <span class="muted">(optional)</span></label>
+<input type="file" id="cover_file" name="cover_file" accept="image/png,image/jpeg,image/gif,image/webp" data-refresh>
+<p class="tiny muted mt4">PNG, JPEG, GIF or WebP.</p>{{end}}
+<label class="f mt10" for="cover_alt">Alt text{{if $v.Blog.CoverAltRequired}} <span class="req">Required for {{$v.Blog.Name}}</span>{{end}}</label>
+<textarea id="cover_alt" name="cover_alt" rows="2" maxlength="1000" placeholder="Describe the cover image">{{$st.CoverAlt}}</textarea>
+</section>
+<section class="card pad mt12"><h2>Publish</h2>
+<div class="when-in mt10"><div><label class="f mt0" for="date">Date</label><input type="date" id="date" name="date" value="{{$v.When.Date}}"></div>
+<div><label class="f mt0" for="time">Time</label><input type="time" id="time" name="time" step="900" value="{{$v.When.Clock}}"></div></div>
+<div class="tiny muted mt6">{{if $v.UTCNote}}{{$v.UTCNote}}{{else}}{{$v.ZoneName}} ({{$v.When.Zone}}){{end}}</div>
+{{if not $v.Blog.Ready}}<div class="hint warn mt10" role="status">{{icon "warn"}}<span>{{$v.Blog.Name}} is untested, so Schedule is off until its test passes in <a href="/settings/blogs?open={{$v.Blog.ID}}#blog-{{$v.Blog.ID}}">Settings</a>. Save as draft and Expand still work.</span></div>{{end}}
+</section>
+{{template "expandbox" $v}}
+</aside>
+</div>
+<div class="card cbar">
+<a class="btn" href="{{$v.Back}}">Cancel</a>
+<span class="grow"></span>
+{{if $v.SchedWhy}}<span class="reason">{{$v.SchedWhy}}</span>{{end}}
+<button class="btn recount" name="op" value="check">Check</button>
+<span class="kbdhint" data-kbd-hint="to save as draft" hidden>Ctrl+Enter to save as draft</span>
+<button class="btn" data-primary-submit name="op" value="draft">Save as draft</button>
+{{if $v.RwAgents}}<button class="btn rwb" name="op" value="expand">{{icon "rewrite"}}Expand / Rewrite</button>{{end}}
+<button class="btn pri" name="op" value="schedule"{{if not $v.CanSched}} disabled{{end}}>{{icon "check"}}Schedule</button>
+</div>
+<p class="tiny muted cfoot">Save as draft sends it to the Review queue as Pending.</p>
+</form>
+{{end}}
+{{end}}

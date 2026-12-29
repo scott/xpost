@@ -85,6 +85,7 @@ type webhookReply struct {
 type webhookRewrite struct {
 	Type      string          `json:"type"`
 	Kind      string          `json:"kind,omitempty"`
+	Account   string          `json:"account,omitempty"`
 	RequestID int64           `json:"request_id"`
 	DraftID   int64           `json:"draft_id"`
 	Parts     []webhookPart   `json:"parts,omitempty"`
@@ -122,6 +123,9 @@ func (s *Server) rewritePayload(ctx context.Context, d *store.Draft, req *store.
 	}
 	for _, pt := range d.Parts {
 		p.Parts = append(p.Parts, webhookPart{Text: pt.Text, Images: len(pt.Media)})
+	}
+	if d.Account != "" {
+		p.Account = d.Account
 	}
 	if d.IsLinkedIn() {
 		p.Kind = store.KindLinkedIn

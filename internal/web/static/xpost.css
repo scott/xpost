@@ -1290,8 +1290,22 @@ div.f,legend.f{display:block;font-weight:600;font-size:13px;margin:12px 0 6px;pa
 .grid2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,.7fr);gap:16px;align-items:start}
 .acctpick{display:flex;flex-wrap:wrap;gap:8px}
 .acctopt{display:flex;gap:6px;align-items:center;min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:10px}
+.acctopt.on{border-color:var(--accent);background:var(--tint)}
+.ckind{margin:0 0 16px;max-width:360px}
+.mb12{margin-bottom:12px}
+.rwcard{margin-top:12px;border-color:#d6c9f3;background:#faf8ff;padding:14px 16px}
+.rwcard.rwcard-off{border-color:var(--line);background:var(--surface)}
+.rwcard h3{display:flex;align-items:center;gap:6px;font-size:14px;margin:0;color:#4a2fa0}
+.rwcard.rwcard-off h3{color:var(--ink2)}
+.rwcard h3 svg.i{width:15px;height:15px}
+.rwcard input[type=text],.rwcard select{width:100%}
+.rwcard .btn.rwb{color:#4a2fa0;border-color:#c9b8f0;background:#fff}
+.rwcard .btn.rwb:hover{background:#f2ecff}
+.cbar .btn.rwb,.savebar .btn.rwb,.bebar .btn.rwb{color:#4a2fa0;border-color:#c9b8f0;background:#faf8ff}
+.cbar .btn.rwb:hover,.savebar .btn.rwb:hover,.bebar .btn.rwb:hover{background:#f2ecff}
 @media (max-width:760px){
 .grid2{grid-template-columns:minmax(0,1fr)}
 .libanner,.liconf{align-items:stretch}
 .libanner .btn,.liconf .btn,.acctopt{min-height:44px}
+.ckind{max-width:none}
 }

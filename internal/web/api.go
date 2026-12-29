@@ -307,7 +307,7 @@ func rfc(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func (s *Server) draftOut(r *http.Request, d *store.Draft) apiDraftOut {
 	o := apiDraftOut{ID: d.ID, Kind: d.Kind, Account: d.Account, Status: d.Status, ProposedAt: rfc(d.ProposedAt), Note: d.Note, Error: d.Error,
 		CreatedAt: rfc(d.CreatedAt), UpdatedAt: rfc(d.UpdatedAt), Parts: []apiPartOut{}}
-	if rq, err := s.st.LatestRewrite(r.Context(), d.ID); err == nil && rq.TokenID == d.TokenID {
+	if rq, err := s.st.LatestRewrite(r.Context(), d.ID); err == nil && (rq.TokenID == d.TokenID || d.TokenID == 0) {
 		st := rq.State
 		if rq.TimedOut(s.st.Now()) {
 			st = "expired"
@@ -653,7 +653,7 @@ func (s *Server) apiReviseDraft(w http.ResponseWriter, r *http.Request, tok *sto
 		}
 		texts = append(texts, p.Text)
 	}
-	if cur, err := s.st.AgentDraft(r.Context(), tok, id); err == nil && cur.IsLinkedIn() {
+	if cur, err := s.st.ReviseTarget(r.Context(), tok, id, in.RequestID); err == nil && cur.IsLinkedIn() {
 		d, result, err := s.st.ReviseLinkedIn(r.Context(), tok, id, in.RequestID, texts, in.DocTitle, in.Alt)
 		s.reviseResult(w, r, d, result, err)
 		return

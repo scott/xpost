@@ -71,6 +71,87 @@ func (s *Server) agentViews(r *http.Request) map[int64]*agentView {
 	return out
 }
 
+// rewriteAgents returns all live agent tokens that have drafts:revise and
+// a configured rewrite webhook, oldest first. These are the agents the
+// owner can send a post to for Expand / Rewrite.
+func (s *Server) rewriteAgents(r *http.Request) []*agentView {
+	toks, err := s.st.AgentTokens(r.Context())
+	if err != nil {
+		return nil
+	}
+	agents := s.agentViews(r)
+	var out []*agentView
+	for i := len(toks) - 1; i >= 0; i-- {
+		a := agents[toks[i].ID]
+		if a != nil && a.Live && a.Revise && a.Hook != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// editRewriteAgents returns the eligible rewrite agents for an Edit page:
+// for an agent draft, its own agent (if eligible); for an owner draft, all
+// eligible agents. Returns nil when the draft isn't editable or is already
+// waiting on a rewrite.
+func (s *Server) editRewriteAgents(r *http.Request, d *store.Draft) []*agentView {
+	if d == nil || (d.Status != store.StatusPending && d.Status != store.StatusApproved) {
+		return nil
+	}
+	if q, err := s.st.LatestRewrite(r.Context(), d.ID); err == nil && q.Waiting(s.st.Now()) {
+		return nil
+	}
+	if d.TokenID != 0 {
+		a := s.agentViews(r)[d.TokenID]
+		if a != nil && a.Live && a.Revise && a.Hook != nil {
+			return []*agentView{a}
+		}
+		return nil
+	}
+	return s.rewriteAgents(r)
+}
+
+const defaultExpandNote = "Expand and rewrite these notes into a finished post."
+
+// sendExpandRewrite starts a rewrite request for a newly saved or edited
+// pending draft and delivers the webhook to the chosen agent. If delivery
+// fails, the draft stays saved as Pending and the queue shows the delivery
+// error so the owner can retry.
+func (s *Server) sendExpandRewrite(w http.ResponseWriter, r *http.Request, u *store.User, d *store.Draft, agentID int64, note, queueBase string) {
+	ctx := r.Context()
+	note = strings.TrimSpace(note)
+	if note == "" {
+		note = defaultExpandNote
+	}
+	req, err := s.st.StartRewriteTo(ctx, u, d.ID, d.Version, agentID, note)
+	if err != nil {
+		code, msg := reviewError(err)
+		if code == 0 {
+			s.internalError(w, err)
+			return
+		}
+		to, _ := url.Parse(queueBase)
+		r2 := r.Clone(ctx)
+		r2.URL.RawQuery = to.RawQuery
+		s.showQueue(w, r2, u, code, "Saved as a pending draft, but couldn't send for rewrite: "+msg, "")
+		return
+	}
+	res := s.deliver(ctx, req.TokenID, hookRewrite, s.rewritePayload(ctx, d, req))
+	if !res.OK {
+		s.st.FailRewrite(ctx, req.ID, res.Detail)
+		name := "the agent"
+		if t, err := s.st.AgentTokenByID(ctx, req.TokenID); err == nil {
+			name = t.Name
+		}
+		to, _ := url.Parse(queueBase)
+		r2 := r.Clone(ctx)
+		r2.URL.RawQuery = to.RawQuery
+		s.showQueue(w, r2, u, http.StatusConflict, "Saved as a pending draft, but couldn't deliver the request to "+name+"'s rewrite webhook ("+res.Detail+"). You can click Rewrite on the draft to try again.", "")
+		return
+	}
+	http.Redirect(w, r, withFlash(queueBase+"#d"+strconv.FormatInt(d.ID, 10), "rewrite"), http.StatusSeeOther)
+}
+
 // ---- card ----
 
 // rwView is what a pending agent card shows about its latest request.
@@ -92,35 +173,55 @@ type prevView struct {
 }
 
 // rewriteCard adds the Rewrite button state and the latest request to a
-// pending agent card.
-func (s *Server) rewriteCard(r *http.Request, c *cardView, agents map[int64]*agentView, loc *time.Location) {
+// pending card. Agent drafts go back to the agent that wrote them;
+// owner-written drafts can be sent to any eligible rewrite agent.
+func (s *Server) rewriteCard(r *http.Request, c *cardView, agents map[int64]*agentView, eligible []*agentView, loc *time.Location) {
 	d := c.D
-	if d.TokenID == 0 {
-		return
+	var a *agentView
+	q, qerr := s.st.LatestRewrite(r.Context(), d.ID)
+	if d.TokenID != 0 {
+		a = agents[d.TokenID]
+		if a == nil {
+			return
+		}
+		c.Agent = a
+	} else {
+		if qerr == nil && !q.Dismissed {
+			a = agents[q.TokenID]
+		}
+		if a == nil && len(eligible) > 0 {
+			a = eligible[0]
+		}
+		if a == nil {
+			return
+		}
+		c.Agent = a
+		c.RwAgents = eligible
 	}
-	a := agents[d.TokenID]
-	if a == nil {
-		return
-	}
-	c.Agent = a
 	if d.Status != store.StatusPending {
 		return
 	}
-	c.CanRewrite = true
-	switch {
-	case !a.Live:
-		c.RwOff = "The token that wrote this draft is revoked"
-	case !a.Revise:
-		c.RwOff = a.Name + "'s token lacks drafts:revise"
-		c.RwHint = "Rewrite is off for " + a.Name + ": its token lacks the drafts:revise scope. Make a new token with drafts:revise on the Log page."
-	case a.Hook == nil:
-		c.RwOff = "No rewrite webhook for " + a.Name
-		c.RwHint, c.RwLink = "Rewrite is off for "+a.Name+".", "Set up a rewrite webhook for "+a.Name+" in Settings"
-	case a.Hook.TestedAt != nil && !a.Hook.TestOK:
-		c.RwWarn = a.Name + "'s rewrite webhook failed its last test (" + a.Hook.TestDetail + "). A rewrite may not arrive."
+	if d.TokenID != 0 {
+		c.CanRewrite = true
+		switch {
+		case !a.Live:
+			c.RwOff = "The token that wrote this draft is revoked"
+		case !a.Revise:
+			c.RwOff = a.Name + "'s token lacks drafts:revise"
+			c.RwHint = "Rewrite is off for " + a.Name + ": its token lacks the drafts:revise scope. Make a new token with drafts:revise on the Log page."
+		case a.Hook == nil:
+			c.RwOff = "No rewrite webhook for " + a.Name
+			c.RwHint, c.RwLink = "Rewrite is off for "+a.Name+".", "Set up a rewrite webhook for "+a.Name+" in Settings"
+		case a.Hook.TestedAt != nil && !a.Hook.TestOK:
+			c.RwWarn = a.Name + "'s rewrite webhook failed its last test (" + a.Hook.TestDetail + "). A rewrite may not arrive."
+		}
+	} else if len(eligible) > 0 {
+		c.CanRewrite = true
+		if a.Hook != nil && a.Hook.TestedAt != nil && !a.Hook.TestOK {
+			c.RwWarn = a.Name + "'s rewrite webhook failed its last test (" + a.Hook.TestDetail + "). A rewrite may not arrive."
+		}
 	}
-	q, err := s.st.LatestRewrite(r.Context(), d.ID)
-	if err == nil && !q.Dismissed {
+	if qerr == nil && !q.Dismissed {
 		now := s.st.Now()
 		v := &rwView{Note: q.Note, Sent: q.SentAt.In(loc).Format("3:04 PM"), Mins: int(now.Sub(q.SentAt).Minutes())}
 		switch {
@@ -143,7 +244,7 @@ func (s *Server) rewriteCard(r *http.Request, c *cardView, agents map[int64]*age
 			c.RW = v
 		}
 	}
-	if c.RwOff == "" && r.URL.Query().Get("rewrite") == strconv.FormatInt(d.ID, 10) {
+	if c.CanRewrite && c.RwOff == "" && r.URL.Query().Get("rewrite") == strconv.FormatInt(d.ID, 10) {
 		c.RwOpen = true
 	}
 	qv := r.URL.Query()
@@ -322,12 +423,16 @@ func (s *Server) rewriteSend(w http.ResponseWriter, r *http.Request, u *store.Us
 	}
 	ctx := r.Context()
 	note := r.PostFormValue("note")
+	agentID, _ := strconv.ParseInt(r.PostFormValue("agent_id"), 10, 64)
 	if r.PostFormValue("retry") != "" {
 		if q, err := s.st.LatestRewrite(ctx, id); err == nil {
 			note = q.Note // Retry re-sends the same note
+			if agentID == 0 {
+				agentID = q.TokenID
+			}
 		}
 	}
-	req, err := s.st.StartRewrite(ctx, u, id, formVersion(r), note)
+	req, err := s.st.StartRewriteTo(ctx, u, id, formVersion(r), agentID, note)
 	if err != nil {
 		s.rewriteFail(w, r, u, err)
 		return

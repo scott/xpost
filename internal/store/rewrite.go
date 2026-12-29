@@ -384,11 +384,20 @@ func (s *Store) rewriteBlock(ctx context.Context, q querier, draftID int64) erro
 	return &ConflictError{Msg: "Waiting on " + name + " for a rewrite. Cancel the request first."}
 }
 
-// StartRewrite opens a request for a pending agent draft. The caller then
-// delivers it to the webhook and calls FailRewrite if that fails. It needs
-// a live token with drafts:revise and a saved webhook, and no request
-// still waiting.
+// StartRewrite opens a request for a pending draft. For agent drafts it
+// goes to the agent that wrote it; for owner-written drafts it uses the
+// default eligible agent (or use StartRewriteTo to pick one).
 func (s *Store) StartRewrite(ctx context.Context, u *User, id int64, version int, note string) (*RewriteRequest, error) {
+	return s.StartRewriteTo(ctx, u, id, version, 0, note)
+}
+
+// StartRewriteTo opens a rewrite request for a pending draft. Agent drafts
+// always go back to the agent that wrote them; owner-written drafts
+// (token_id IS NULL) go to targetTokenID, or to the last/first eligible
+// agent with drafts:revise and a saved webhook when targetTokenID is 0.
+// The caller then delivers it to the webhook and calls FailRewrite if that
+// fails.
+func (s *Store) StartRewriteTo(ctx context.Context, u *User, id int64, version int, targetTokenID int64, note string) (*RewriteRequest, error) {
 	note, err := cleanNote(note, MaxRewriteNote)
 	if err != nil {
 		return nil, badInput("note: " + err.Error())
@@ -410,12 +419,35 @@ func (s *Store) StartRewrite(ctx context.Context, u *User, id int64, version int
 	}
 	var tokID sql.NullInt64
 	tx.QueryRowContext(ctx, `SELECT token_id FROM drafts WHERE id = ?`, id).Scan(&tokID)
-	if !tokID.Valid {
-		return nil, badInput("You wrote this post, so there is no agent to send it back to.")
+	var destID int64
+	if tokID.Valid {
+		destID = tokID.Int64
+	} else {
+		destID = targetTokenID
+		if destID == 0 {
+			if prev, err := s.latestRewrite(ctx, tx, id); err == nil && prev.TokenID != 0 {
+				if t, terr := s.AgentTokenByID(ctx, prev.TokenID); terr == nil && t.RevokedAt == nil && t.Has(ScopeDraftsRevise) {
+					var n int
+					tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_webhooks WHERE token_id = ?`, t.ID).Scan(&n)
+					if n > 0 {
+						destID = t.ID
+					}
+				}
+			}
+		}
+		if destID == 0 {
+			destID = s.firstRewriteToken(ctx, tx)
+		}
+		if destID == 0 {
+			return nil, badInput("Set up an agent token with drafts:revise and a rewrite webhook in Settings first.")
+		}
 	}
-	t, err := s.AgentTokenByID(ctx, tokID.Int64)
+	t, err := s.AgentTokenByID(ctx, destID)
 	if err != nil || t.RevokedAt != nil {
-		return nil, badInput("The token that wrote this draft is revoked, so it can't rewrite it.")
+		if tokID.Valid {
+			return nil, badInput("The token that wrote this draft is revoked, so it can't rewrite it.")
+		}
+		return nil, badInput("That agent token is revoked or unknown.")
 	}
 	if !t.Has(ScopeDraftsRevise) {
 		return nil, badInput(t.Name + "'s token lacks drafts:revise, so it can't send a rewrite back.")
@@ -442,6 +474,55 @@ func (s *Store) StartRewrite(ctx context.Context, u *User, id int64, version int
 		return nil, err
 	}
 	return scanRewrite(s.DB.QueryRowContext(ctx, `SELECT `+rewriteCols+` FROM rewrite_requests WHERE id = ?`, rid))
+}
+
+func (s *Store) firstRewriteToken(ctx context.Context, q querier) int64 {
+	rows, err := q.QueryContext(ctx, `SELECT t.id FROM agent_tokens t JOIN agent_webhooks w ON w.token_id = t.id WHERE t.revoked_at IS NULL ORDER BY t.id`)
+	if err != nil {
+		return 0
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if t, err := s.AgentTokenByID(ctx, id); err == nil && t.Has(ScopeDraftsRevise) {
+			return id
+		}
+	}
+	return 0
+}
+
+// canRevise reports whether tok may answer rewrite request reqID on d:
+// either d belongs to tok, or d is an owner-written draft whose request
+// reqID was addressed to tok.
+func (s *Store) canRevise(ctx context.Context, tok *AgentToken, d *Draft, reqID int64) bool {
+	if tok == nil || d == nil {
+		return false
+	}
+	if d.TokenID != 0 {
+		return d.TokenID == tok.ID
+	}
+	var n int
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM rewrite_requests WHERE id = ? AND draft_id = ? AND token_id = ?`, reqID, d.ID, tok.ID).Scan(&n)
+	return n == 1
+}
+
+// ReviseTarget returns draft id if tok is allowed to answer rewrite request
+// reqID on it (own draft, or an owner draft sent to tok).
+func (s *Store) ReviseTarget(ctx context.Context, tok *AgentToken, id, reqID int64) (*Draft, error) {
+	if tok == nil || !tok.Has(ScopeDraftsRevise) {
+		return nil, ErrNotFound
+	}
+	d, err := s.Draft(ctx, id)
+	if err != nil || !s.canRevise(ctx, tok, d, reqID) {
+		return nil, ErrNotFound
+	}
+	return d, nil
 }
 
 // FailRewrite marks a request the webhook did not accept. detail is short
@@ -533,12 +614,17 @@ func (s *Store) replyTo(ctx context.Context, tx *sql.Tx, tok *AgentToken, d *Dra
 // edited it after that.
 func (s *Store) replyAuthor(ctx context.Context, tx *sql.Tx, tok *AgentToken, d *Draft) (string, int64) {
 	author, authoredAt := d.Source, d.CreatedAt.Unix()
-	var lastRev sql.NullInt64
-	tx.QueryRowContext(ctx, `SELECT MAX(answered_at) FROM rewrite_requests WHERE draft_id = ? AND state = 'revised'`, d.ID).Scan(&lastRev)
+	var lastRev, lastTok sql.NullInt64
+	tx.QueryRowContext(ctx, `SELECT answered_at, token_id FROM rewrite_requests WHERE draft_id = ? AND state = 'revised' ORDER BY id DESC LIMIT 1`, d.ID).Scan(&lastRev, &lastTok)
 	if lastRev.Valid {
 		authoredAt = lastRev.Int64
-	}
-	if d.TokenID != 0 {
+		author = tok.Name
+		if lastTok.Valid && lastTok.Int64 != tok.ID {
+			if t, err := s.AgentTokenByID(ctx, lastTok.Int64); err == nil {
+				author = t.Name
+			}
+		}
+	} else if d.TokenID != 0 {
 		author = tok.Name
 	}
 	var lastEdit sql.NullInt64
@@ -582,7 +668,7 @@ func (s *Store) ReviseDraft(ctx context.Context, tok *AgentToken, id, reqID int6
 		return nil, "", ErrNotFound
 	}
 	d, err := s.Draft(ctx, id)
-	if err != nil || d.TokenID != tok.ID {
+	if err != nil || !s.canRevise(ctx, tok, d, reqID) {
 		return nil, "", ErrNotFound
 	}
 	if d.IsBlog() {

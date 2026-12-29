@@ -1044,7 +1044,7 @@ func (s *Store) ReviseLinkedIn(ctx context.Context, tok *AgentToken, id, reqID i
 		return nil, "", ErrNotFound
 	}
 	d, err := s.Draft(ctx, id)
-	if err != nil || d.TokenID != tok.ID || !d.IsLinkedIn() {
+	if err != nil || !s.canRevise(ctx, tok, d, reqID) || !d.IsLinkedIn() {
 		return nil, "", ErrNotFound
 	}
 	if len(texts) != 1 {

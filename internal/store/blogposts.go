@@ -105,13 +105,17 @@ func cleanTags(in []string) ([]string, error) {
 
 // cleanPost checks the fields both intake and the owner's edit set.
 func cleanPost(p *BlogPost) error {
+	return cleanPostOpts(p, false)
+}
+
+func cleanPostOpts(p *BlogPost, allowEmptyDesc bool) error {
 	p.Title = strings.TrimSpace(p.Title)
 	p.Description = strings.TrimSpace(p.Description)
 	p.Slug = strings.TrimPrefix(strings.TrimSpace(p.Slug), "/")
 	switch {
 	case p.Title == "" || !oneLine(p.Title) || len([]rune(p.Title)) > MaxTitle:
 		return badInput(fmt.Sprintf("title: one line, 1 to %d characters", MaxTitle))
-	case p.Description == "" || !oneLine(p.Description) || len([]rune(p.Description)) > MaxDescription:
+	case (!allowEmptyDesc && p.Description == "") || !oneLine(p.Description) || len([]rune(p.Description)) > MaxDescription:
 		return badInput(fmt.Sprintf("description: one line, 1 to %d characters", MaxDescription))
 	case !blogtext.ValidSlug(p.Slug):
 		return badInput("slug: lowercase letters, digits and single hyphens, up to 80 characters (e.g. sample-build-week)")
@@ -126,6 +130,45 @@ func cleanPost(p *BlogPost) error {
 	}
 	p.Tags = tags
 	return nil
+}
+
+// Slugify turns a title or rough line into a valid lowercase blog slug,
+// falling back to "draft" when no ASCII letters or digits are present.
+func Slugify(s string) string {
+	var b strings.Builder
+	prevHyphen := true
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			if b.Len() >= 70 {
+				break
+			}
+			b.WriteRune(r)
+			prevHyphen = false
+		} else if !prevHyphen && b.Len() < 70 {
+			b.WriteByte('-')
+			prevHyphen = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "draft"
+	}
+	return out
+}
+
+func firstLineTitle(md string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
+		if line == "" {
+			continue
+		}
+		rs := []rune(line)
+		if len(rs) > 80 {
+			line = strings.TrimSpace(string(rs[:80]))
+		}
+		return line
+	}
+	return "Untitled draft"
 }
 
 func slugTaken(ctx context.Context, q querier, blogID int64, slug string, exclude int64) bool {
@@ -258,6 +301,148 @@ func (s *Store) CreateBlogDraft(ctx context.Context, tok *AgentToken, nb NewBlog
 	return d, true, err
 }
 
+// OwnerBlogDraft is a blog post the owner wrote in the composer.
+type OwnerBlogDraft struct {
+	BlogID      int64
+	Slug        string
+	Title       string
+	Description string
+	Tags        []string
+	Markdown    string
+	Cover       *MediaIn // by ID (token_id IS NULL); nil for none
+	When        time.Time
+	Key         string // composer form nonce
+}
+
+// CreateOwnerBlogDraft stores a blog post written by the owner. With
+// approve ("Schedule"), all fields, lint, blog readiness and cover alt are
+// enforced. Without approve ("Save as draft" or sending notes to expand),
+// rough notes are accepted: an empty title is derived from the body, an
+// empty body falls back to the title, an empty description is kept (and
+// required before Approve), and an empty slug is generated automatically.
+func (s *Store) CreateOwnerBlogDraft(ctx context.Context, u *User, ob OwnerBlogDraft, approve bool, loc *time.Location) (*Draft, bool, error) {
+	if u == nil {
+		return nil, false, ErrNotFound
+	}
+	ob.Key = strings.TrimSpace(ob.Key)
+	if len(ob.Key) > 200 {
+		return nil, false, badInput("form key is too long")
+	}
+	if d := s.OwnerDraftByKey(ctx, ob.Key); d != nil {
+		return d, false, nil
+	}
+	b, err := s.BlogByID(ctx, ob.BlogID)
+	if err != nil {
+		return nil, false, badInput("pick a blog first")
+	}
+	title := strings.TrimSpace(ob.Title)
+	md := strings.ReplaceAll(ob.Markdown, "\r\n", "\n")
+	slug := strings.TrimPrefix(strings.TrimSpace(ob.Slug), "/")
+	autoSlug := false
+	if !approve {
+		if title == "" && strings.TrimSpace(md) == "" {
+			return nil, false, badInput("write a title or some notes first")
+		}
+		if title == "" {
+			title = firstLineTitle(md)
+		}
+		if strings.TrimSpace(md) == "" {
+			md = title
+		}
+		if slug == "" {
+			slug = Slugify(title)
+			autoSlug = true
+		}
+	} else if slug == "" && title != "" {
+		slug = Slugify(title)
+		autoSlug = true
+	}
+	p := &BlogPost{BlogID: b.ID, Slug: slug, Title: title, Description: ob.Description, Tags: ob.Tags, Markdown: md}
+	if err := cleanPostOpts(p, !approve); err != nil {
+		return nil, false, err
+	}
+	if ob.When.IsZero() {
+		ob.When = DefaultPublishAt(s.Now(), b.PublishClock, b.Location(loc))
+	} else if !ob.When.After(s.Now()) {
+		return nil, false, badInput("that time has passed; pick a time in the future")
+	}
+	var coverID any
+	var alt string
+	if ob.Cover != nil && ob.Cover.ID > 0 {
+		var id int64
+		if err := s.DB.QueryRowContext(ctx, `SELECT id FROM media WHERE id = ? AND token_id IS NULL`, ob.Cover.ID).Scan(&id); err != nil {
+			return nil, false, badInput("cover: unknown image")
+		}
+		if err := s.RejectPDFThumb(ctx, id); err != nil {
+			return nil, false, err
+		}
+		alt = strings.TrimSpace(ob.Cover.Alt)
+		if len([]rune(alt)) > MaxAltLen {
+			return nil, false, badInput(fmt.Sprintf("cover alt text is over %d characters", MaxAltLen))
+		}
+		coverID = id
+	}
+	if approve {
+		if !b.Ready() {
+			return nil, false, &ConflictError{Msg: b.Name + " cannot publish until its last test passes. Save as draft instead."}
+		}
+		if b.CoverAltRequired && (coverID == nil || alt == "") {
+			return nil, false, badInput(b.Name + " needs a cover with alt text.")
+		}
+		if fs := LintPost(b, p); func() bool { e, _ := blogtext.Counts(fs); return e > 0 }() {
+			return nil, false, &LintError{Findings: fs}
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	if autoSlug {
+		base := p.Slug
+		for n := 2; slugTaken(ctx, tx, b.ID, p.Slug, 0); n++ {
+			p.Slug = fmt.Sprintf("%s-%d", base, n)
+			if n > 999 {
+				return nil, false, badInput("slug " + base + " is already used on " + b.Name)
+			}
+		}
+	} else if slugTaken(ctx, tx, b.ID, p.Slug, 0) {
+		return nil, false, badInput("slug " + p.Slug + " is already used on " + b.Name)
+	}
+	now := s.now()
+	when := ob.When.Unix()
+	status, appr := StatusPending, any(nil)
+	if approve {
+		status, appr = StatusApproved, now
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO drafts(kind, network, account, status, proposed_at, scheduled_at, token_id, source, idempotency_key, created_at, updated_at, approved_at)
+		VALUES ('blog', 'blog', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`, b.Account, status, when, when, OwnerSource, ob.Key, now, now, appr)
+	if err != nil {
+		return nil, false, err
+	}
+	id, _ := res.LastInsertId()
+	tags, _ := json.Marshal(p.Tags)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO blog_posts(draft_id, blog_id, slug, title, description, tags, markdown, cover_media_id, cover_alt) VALUES (?,?,?,?,?,?,?,?,?)`,
+		id, b.ID, p.Slug, p.Title, p.Description, string(tags), p.Markdown, coverID, alt); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, false, badInput("slug " + p.Slug + " is already used on " + b.Name)
+		}
+		return nil, false, err
+	}
+	kind := "written"
+	if approve {
+		kind = "written and approved"
+	}
+	if err := event(ctx, tx, id, now, ownerActor, kind, ""); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	d, err := s.Draft(ctx, id)
+	return d, true, err
+}
+
 // blogApprovable refuses approving or publishing a blog post whose lint
 // blocks, whose blog has not passed its last test, or whose blog is gone.
 func (s *Store) blogApprovable(ctx context.Context, id int64) error {
@@ -274,6 +459,9 @@ func (s *Store) blogApprovable(ctx context.Context, id int64) error {
 	if removed.Valid {
 		return &ConflictError{Msg: b.Name + " was removed, so this post can't publish."}
 	}
+	if strings.TrimSpace(d.Post.Description) == "" {
+		return &ConflictError{Msg: "Add a one-line description in Edit before approving."}
+	}
 	if fs := LintPost(b, d.Post); func() bool { e, _ := blogtext.Counts(fs); return e > 0 }() {
 		le := &LintError{Findings: fs}
 		return &ConflictError{Msg: le.Error()}
@@ -289,13 +477,14 @@ func (s *Store) blogApprovable(ctx context.Context, id int64) error {
 
 // BlogEdit is the owner's change to a blog post.
 type BlogEdit struct {
-	Title       string
-	Description string
-	Slug        string
-	Tags        []string
-	Markdown    string
-	CoverAlt    string
-	When        time.Time
+	Title          string
+	Description    string
+	Slug           string
+	Tags           []string
+	Markdown       string
+	CoverAlt       string
+	When           time.Time
+	AllowEmptyDesc bool // true when saving rough notes to send for expand/rewrite
 }
 
 // SaveBlogPost replaces a pending, approved or failed blog post's text and
@@ -329,7 +518,7 @@ func (s *Store) SaveBlogPost(ctx context.Context, u *User, id int64, version int
 		return err
 	}
 	p := &BlogPost{BlogID: d.Post.BlogID, Slug: e.Slug, Title: e.Title, Description: e.Description, Tags: e.Tags, Markdown: e.Markdown}
-	if err := cleanPost(p); err != nil {
+	if err := cleanPostOpts(p, e.AllowEmptyDesc); err != nil {
 		return err
 	}
 	if d.Post.Staged() && p.Slug != d.Post.Slug {

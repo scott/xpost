@@ -30,15 +30,54 @@ func (s *Server) composeRoutes(mux *http.ServeMux) {
 
 // composeState is what the form carries between round trips.
 type composeState struct {
-	From   string // "queue" or "schedule": where Cancel and Back go
-	Nonce  string // one per composer: a resubmit returns the first draft
-	Acct   string
-	Parts  []editPart
-	Mode   string // "next" (Next free slot) or "pick" (Pick a time)
-	Date   string // pick inputs
-	Clock  string
-	Slot   int64 // the next free slot the form showed (unix)
-	Active int   // the part open on a phone
+	From    string // "queue" or "schedule": where Cancel and Back go
+	Nonce   string // one per composer: a resubmit returns the first draft
+	Acct    string
+	Parts   []editPart
+	Mode    string // "next" (Next free slot) or "pick" (Pick a time)
+	Date    string // pick inputs
+	Clock   string
+	Slot    int64 // the next free slot the form showed (unix)
+	Active  int   // the part open on a phone
+	RwAgent int64
+	RwNote  string
+}
+
+type composeKindTab struct {
+	Kind  string
+	Label string
+	Href  string
+	On    bool
+}
+
+func (s *Server) composeKinds(r *http.Request, active, from, day string) []composeKindTab {
+	if !s.cfg.LinkedInEnabled && !s.cfg.BlogsEnabled {
+		return nil
+	}
+	href := func(k string) string {
+		var parts []string
+		if k != "" {
+			parts = append(parts, "kind="+k)
+		}
+		if from == "schedule" {
+			parts = append(parts, "from=schedule")
+		}
+		if day != "" {
+			parts = append(parts, "day="+day)
+		}
+		if len(parts) == 0 {
+			return "/compose"
+		}
+		return "/compose?" + strings.Join(parts, "&")
+	}
+	tabs := []composeKindTab{{Kind: store.KindX, Label: "X", Href: href(store.KindX), On: active == store.KindX}}
+	if s.cfg.LinkedInEnabled {
+		tabs = append(tabs, composeKindTab{Kind: store.KindLinkedIn, Label: "LinkedIn", Href: href(store.KindLinkedIn), On: active == store.KindLinkedIn})
+	}
+	if s.cfg.BlogsEnabled {
+		tabs = append(tabs, composeKindTab{Kind: store.KindBlog, Label: "Blog", Href: href(store.KindBlog), On: active == store.KindBlog})
+	}
+	return tabs
 }
 
 const (
@@ -116,14 +155,50 @@ func (s *Server) composePage(w http.ResponseWriter, r *http.Request, u *store.Us
 	ctx := r.Context()
 	q := r.URL.Query()
 	loc := s.zone(r)
-	accts, _ := s.st.Accounts(ctx)
-	if s.st.LinkedIn {
-		if li, err := s.st.LIAccounts(ctx); err == nil {
-			accts = append(accts, li...)
+	kind := q.Get("kind")
+	switch kind {
+	case store.KindBlog:
+		if !s.cfg.BlogsEnabled {
+			s.notFound(w, r)
+			return
 		}
+		s.blogComposePage(w, r, u)
+		return
+	case store.KindLinkedIn:
+		if !s.cfg.LinkedInEnabled {
+			s.notFound(w, r)
+			return
+		}
+		s.liComposePage(w, r, u, q.Get("account"))
+		return
 	}
-	if len(accts) == 0 {
+	xAccts, _ := s.st.Accounts(ctx)
+	var liAccts []store.Account
+	if s.st.LinkedIn {
+		liAccts, _ = s.st.LIAccounts(ctx)
+	}
+	var blogs []*store.Blog
+	if s.cfg.BlogsEnabled {
+		blogs, _ = s.st.Blogs(ctx)
+	}
+	if kind == "" && s.st.LinkedIn && strings.HasPrefix(q.Get("account"), "li:") {
+		s.liComposePage(w, r, u, q.Get("account"))
+		return
+	}
+	if kind == "" && len(xAccts) == 0 {
+		if s.st.LinkedIn && len(liAccts) > 0 {
+			s.liComposePage(w, r, u, liAccts[0].Handle)
+			return
+		}
+		if s.cfg.BlogsEnabled && len(blogs) > 0 {
+			s.blogComposePage(w, r, u)
+			return
+		}
 		// Nothing to post as yet: add an X account first.
+		http.Redirect(w, r, accountsDone("noaccts"), http.StatusSeeOther)
+		return
+	}
+	if len(xAccts) == 0 && !s.cfg.LinkedInEnabled && !s.cfg.BlogsEnabled {
 		http.Redirect(w, r, accountsDone("noaccts"), http.StatusSeeOther)
 		return
 	}
@@ -131,24 +206,13 @@ func (s *Server) composePage(w http.ResponseWriter, r *http.Request, u *store.Us
 	if q.Get("from") == "schedule" {
 		st.From = "schedule"
 	}
-	xOnly := accts
-	if s.st.LinkedIn {
-		xOnly, _ = s.st.Accounts(ctx)
-	}
-	st.Acct = s.defaultAccount(ctx, xOnly)
-	if st.Acct == "" && len(accts) > 0 {
-		st.Acct = accts[0].Handle
-	}
+	st.Acct = s.defaultAccount(ctx, xAccts)
 	if a := q.Get("account"); a != "" {
-		for _, x := range accts {
+		for _, x := range xAccts {
 			if x.Handle == a {
 				st.Acct = a
 			}
 		}
-	}
-	if strings.HasPrefix(st.Acct, "li:") {
-		s.liComposePage(w, r, u, st.Acct)
-		return
 	}
 	// From the schedule with a day picked: pick a time on that day.
 	if day, err := time.ParseInLocation("2006-01-02", q.Get("day"), loc); err == nil && st.Acct != "" {
@@ -171,7 +235,7 @@ func (s *Server) composePage(w http.ResponseWriter, r *http.Request, u *store.Us
 
 func composeFromForm(r *http.Request) *composeState {
 	st := &composeState{From: "queue", Nonce: r.PostFormValue("nonce"), Acct: r.PostFormValue("acct"), Parts: partsFromForm(r),
-		Mode: r.PostFormValue("mode"), Date: r.PostFormValue("date"), Clock: r.PostFormValue("time")}
+		Mode: r.PostFormValue("mode"), Date: r.PostFormValue("date"), Clock: r.PostFormValue("time"), RwNote: r.PostFormValue("rw_note")}
 	if r.PostFormValue("from") == "schedule" {
 		st.From = "schedule"
 	}
@@ -183,6 +247,7 @@ func composeFromForm(r *http.Request) *composeState {
 	}
 	st.Slot, _ = strconv.ParseInt(r.PostFormValue("slot"), 10, 64)
 	st.Active, _ = strconv.Atoi(r.PostFormValue("active"))
+	st.RwAgent, _ = strconv.ParseInt(r.PostFormValue("rw_agent"), 10, 64)
 	if len(st.Parts) == 0 {
 		st.Parts = []editPart{{}}
 	}
@@ -224,6 +289,22 @@ func splitPart(text string) (string, string) {
 }
 
 func (s *Server) composeSubmit(w http.ResponseWriter, r *http.Request, u *store.User) {
+	switch r.PostFormValue("kind") {
+	case store.KindBlog:
+		if !s.cfg.BlogsEnabled {
+			s.notFound(w, r)
+			return
+		}
+		s.blogComposeSubmit(w, r, u)
+		return
+	case store.KindLinkedIn:
+		if !s.cfg.LinkedInEnabled {
+			s.notFound(w, r)
+			return
+		}
+		s.liComposeSubmit(w, r, u)
+		return
+	}
 	if s.st.LinkedIn && strings.HasPrefix(r.PostFormValue("account"), "li:") {
 		s.liComposeSubmit(w, r, u)
 		return
@@ -351,20 +432,27 @@ func (s *Server) composeSubmit(w http.ResponseWriter, r *http.Request, u *store.
 		}
 		s.showCompose(w, r, u, st, http.StatusOK, msg, true)
 		return
-	case op == "draft" || op == "schedule":
-		s.composeCreate(w, r, u, st, op == "schedule")
+	case op == "draft" || op == "schedule" || op == "expand":
+		s.composeCreate(w, r, u, st, op)
 		return
 	}
 	s.showCompose(w, r, u, st, http.StatusOK, msg, false)
 }
 
 // composeCreate validates like the page does (the client is never trusted)
-// and creates the draft: approved for Schedule, pending for Save as draft.
-func (s *Server) composeCreate(w http.ResponseWriter, r *http.Request, u *store.User, st *composeState, schedule bool) {
+// and creates the draft: approved for Schedule, pending for Save as draft
+// or Expand/Rewrite (which then triggers a rewrite webhook).
+func (s *Server) composeCreate(w http.ResponseWriter, r *http.Request, u *store.User, st *composeState, op string) {
+	schedule := op == "schedule"
+	expand := op == "expand"
 	ctx := r.Context()
 	// A resubmit of a form that already made a draft (double click, back
 	// and submit again) goes to that draft instead of a second one.
 	if d := s.st.OwnerDraftByKey(ctx, st.Nonce); d != nil {
+		if expand {
+			http.Redirect(w, r, "/queue#d"+strconv.FormatInt(d.ID, 10), http.StatusSeeOther)
+			return
+		}
 		composeRedirect(w, r, d, st.From)
 		return
 	}
@@ -376,7 +464,7 @@ func (s *Server) composeCreate(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	// Next free slot: the post goes at the slot the form showed. If that
 	// slot is no longer what Next free slot gives, show the new one first.
-	if st.Mode == modeNext && !v.At.IsZero() && v.At.Unix() != shown {
+	if !expand && st.Mode == modeNext && !v.At.IsZero() && v.At.Unix() != shown {
 		s.showCompose(w, r, u, st, http.StatusConflict, "The next free slot changed to "+v.When.Day+" "+v.When.Time+". Check it, then try again.", false)
 		return
 	}
@@ -404,6 +492,10 @@ func (s *Server) composeCreate(w http.ResponseWriter, r *http.Request, u *store.
 			return
 		}
 		s.showCompose(w, r, u, st, code, m, false)
+		return
+	}
+	if expand {
+		s.sendExpandRewrite(w, r, u, d, st.RwAgent, st.RwNote, "/queue")
 		return
 	}
 	composeRedirect(w, r, d, st.From)
@@ -490,6 +582,7 @@ type capView struct {
 
 type composeView struct {
 	St          *composeState
+	Kinds       []composeKindTab
 	Back        string
 	BackLabel   string
 	Accts       []acctOpt
@@ -530,6 +623,9 @@ type composeView struct {
 	Reason      string
 	Confirm     bool
 	Empty       bool
+	RwAgents    []*agentView
+	RwAgent     int64
+	RwNote      string
 }
 
 func plural(n int, one, many string) string {
@@ -544,8 +640,13 @@ func (s *Server) composeModel(r *http.Request, st *composeState) *composeView {
 	loc := s.zone(r)
 	now := s.st.Now()
 	accts, _ := s.st.Accounts(ctx)
-	v := &composeView{St: st, Limit: weight.Limit, Max: store.MaxImages, NParts: len(st.Parts), Thread: len(st.Parts) > 1,
-		CanAddPart: len(st.Parts) < store.MaxParts, ZoneName: loc.String(), Empty: st.empty()}
+	rwAgents := s.rewriteAgents(r)
+	rwAgent := st.RwAgent
+	if rwAgent == 0 && len(rwAgents) > 0 {
+		rwAgent = rwAgents[0].ID
+	}
+	v := &composeView{St: st, Kinds: s.composeKinds(r, store.KindX, st.From, r.URL.Query().Get("day")), Limit: weight.Limit, Max: store.MaxImages, NParts: len(st.Parts), Thread: len(st.Parts) > 1,
+		CanAddPart: len(st.Parts) < store.MaxParts, ZoneName: loc.String(), Empty: st.empty(), RwAgents: rwAgents, RwAgent: rwAgent, RwNote: st.RwNote}
 	v.Back, v.BackLabel = composeOrigin(st.From)
 	v.Zone = now.In(loc).Format("MST")
 	v.LinkRate = s.rateText(s.st.Rates.LinkPostMicros)

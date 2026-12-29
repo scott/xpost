@@ -26,7 +26,7 @@ func (s *Store) ReviseBlogPost(ctx context.Context, tok *AgentToken, id, reqID i
 		return nil, "", ErrNotFound
 	}
 	d, err := s.Draft(ctx, id)
-	if err != nil || d.TokenID != tok.ID {
+	if err != nil || !s.canRevise(ctx, tok, d, reqID) {
 		return nil, "", ErrNotFound
 	}
 	if !d.IsBlog() {

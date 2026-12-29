@@ -87,6 +87,7 @@
 <div class="costrow"><div class="small"><div>1 LinkedIn post</div></div><b class="t">$0.00</b></div>
 <p class="tiny muted mt8">Nothing counts against the monthly cap.</p></section>
 <section class="card side-p"><h2>History</h2><ul class="hist">{{range .Data.Events}}<li><span>{{.What}} · {{.Who}} · {{.At}}</span></li>{{end}}</ul></section>
+{{if and $ed .Data.RwAgents}}{{template "expandbox" .Data}}{{end}}
 </div>
 </div>
 {{if $ed}}<div class="card savebar">
@@ -97,6 +98,7 @@
 <a class="btn cancel-d" href="/queue">Cancel</a>
 <span class="kbdhint" data-kbd-hint="to save" hidden>Ctrl+Enter to save</span>
 <button class="btn" data-primary-submit name="op" value="save">{{if .Data.Approved}}Save, back to pending{{else}}Save{{end}}</button>
+{{if .Data.RwAgents}}<button class="btn rwb" name="op" value="expand">{{icon "rewrite"}}Expand / Rewrite</button>{{end}}
 <button class="btn pri" name="op" value="approve">{{icon "check"}}Save and approve</button>
 </div>{{end}}
 </form>

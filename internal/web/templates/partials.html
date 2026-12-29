@@ -45,3 +45,17 @@
 {{if and $rw (eq $rw.State "waiting")}}<p class="tiny muted">Rejecting also cancels the rewrite request.</p>{{end}}<label class="small rej-hd" for="rej-pick-{{$d.ID}}">Reason{{if $d.TokenID}} <span class="muted">(agent sees this)</span>{{end}}</label><select class="rej-sel" id="rej-pick-{{$d.ID}}" name="reason_preset" data-reject-select>{{range rejectReasons}}<option value="{{.}}"{{if eq . $def}} selected{{end}}>{{.}}</option>{{end}}<option value="custom">Explain reason…</option></select>
 <div class="rej-custom" data-reject-custom><label class="small" for="reason{{$d.ID}}">Explain why <span class="muted">(optional{{if $d.TokenID}}, agent sees this{{end}})</span></label><textarea id="reason{{$d.ID}}" name="reason" maxlength="500" rows="2" placeholder="Optional note..."></textarea></div>
 <div class="rej-acts"><button type="button" class="btn rej-cancel" data-reject-cancel>Cancel</button><button class="btn danger solid" data-primary-submit>{{.RejectBtnLabel}}</button></div></form></details>{{end}}
+
+{{define "composekinds"}}{{/* []composeKindTab */}}{{if .}}<nav class="seg kseg ckind" aria-label="Post type">{{range .}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>{{end}}{{end}}
+
+{{define "expandbox"}}{{/* .RwAgents, optional .RwAgent, .RwNote */}}{{if .RwAgents}}{{$first := index .RwAgents 0}}<section class="card cpanel rwcard">
+<h3>{{icon "rewrite"}}Expand / Rewrite</h3>
+<p class="tiny muted mt4">Start with rough notes or a single statement and send it to {{if eq (len .RwAgents) 1}}<b>{{$first.Name}}</b>{{else}}an agent{{end}} to expand or rewrite. Saves as Pending and comes back for your review.</p>
+{{if gt (len .RwAgents) 1}}<label class="f mt8" for="rw_agent">Agent</label><select id="rw_agent" name="rw_agent">{{$sel := .RwAgent}}{{range .RwAgents}}<option value="{{.ID}}"{{if and $sel (eq .ID $sel)}} selected{{end}}>{{.Name}}</option>{{end}}</select>{{else}}<input type="hidden" name="rw_agent" value="{{$first.ID}}">{{end}}
+<label class="f mt8" for="rw_note">Note for {{if eq (len .RwAgents) 1}}{{$first.Name}}{{else}}agent{{end}} <span class="muted">(optional)</span></label>
+<input type="text" id="rw_note" name="rw_note" value="{{.RwNote}}" maxlength="280" placeholder="e.g. expand into a full post, punchier hook">
+<div class="mt10"><button class="btn rwb wfull" name="op" value="expand" formnovalidate>{{icon "rewrite"}}Expand / Rewrite</button></div>
+</section>{{else}}<section class="card cpanel rwcard rwcard-off">
+<h3>{{icon "rewrite"}}Expand / Rewrite</h3>
+<p class="tiny muted mt4">Set up an agent token with <code>drafts:revise</code> and a rewrite webhook in <a href="/settings#hooksh">Settings</a> to expand or rewrite posts.</p>
+</section>{{end}}{{end}}

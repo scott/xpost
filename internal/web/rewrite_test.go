@@ -321,11 +321,16 @@ func TestRewriteScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An agent cannot revise, read, or delete an owner draft that has not been
+	// sent to it for a rewrite.
 	if r := e.revise(e.sec, od.ID, req, "Hijack"); r.status != http.StatusNotFound {
-		t.Fatalf("owner draft: %d %s", r.status, r.body)
+		t.Fatalf("owner draft revise without request: %d %s", r.status, r.body)
 	}
-	if r := e.rewrite(od.ID, ""); r.status == http.StatusSeeOther {
-		t.Fatal("owner draft sent for rewrite")
+	if r := e.api("GET", "/api/v1"+path(od.ID, ""), e.sec, nil); r.status != http.StatusNotFound {
+		t.Fatalf("owner draft get without request: %d %s", r.status, r.body)
+	}
+	if r := e.api("DELETE", "/api/v1"+path(od.ID, ""), e.sec, nil); r.status != http.StatusNotFound {
+		t.Fatalf("owner draft delete: %d %s", r.status, r.body)
 	}
 	// A request id from another draft does not answer this one.
 	id2 := e.propose(e.sec, sm, testNow.Add(2*time.Hour), "Sample text two.")
@@ -335,11 +340,27 @@ func TestRewriteScopeIsolation(t *testing.T) {
 	if e.draft(id).Parts[0].Text != "Sample text one." || e.draft(od.ID).Parts[0].Text != "Owner sample." {
 		t.Fatal("text changed")
 	}
-	// Owner posts get no Rewrite button; agents still can't approve.
+	// Owner posts get a Rewrite button when an eligible agent is configured;
+	// agents still can't approve.
 	q := e.c.get("/queue").body
-	// id2 has a live Rewrite link, id (rewriting) a disabled one, the owner draft none.
-	if a, sp := strings.Count(q, `<a class="btn rwb`), strings.Count(q, `<span class="btn rwb dis"`); a != 1 || sp != 1 {
+	// id2 and od have live Rewrite links, id (rewriting) has a disabled one.
+	if a, sp := strings.Count(q, `<a class="btn rwb`), strings.Count(q, `<span class="btn rwb dis"`); a != 2 || sp != 1 {
 		t.Fatalf("rewrite buttons: %d links, %d disabled", a, sp)
+	}
+	// When the owner sends od to sample-agent, sample-agent (and only
+	// sample-agent) can revise it; other still gets 404, and DELETE stays 404.
+	if r := e.rewrite(od.ID, "Expand this"); r.status != http.StatusSeeOther {
+		t.Fatalf("owner draft rewrite: %d %s", r.status, r.body)
+	}
+	oreq := e.lastRequestID(od.ID)
+	if r := e.revise(other, od.ID, oreq, "Hijack owner"); r.status != http.StatusNotFound {
+		t.Fatalf("other agent on owner draft: %d %s", r.status, r.body)
+	}
+	if r := e.api("DELETE", "/api/v1"+path(od.ID, ""), e.sec, nil); r.status != http.StatusNotFound {
+		t.Fatalf("owner draft delete after rewrite: %d %s", r.status, r.body)
+	}
+	if r := e.revise(e.sec, od.ID, oreq, "Expanded owner post."); r.status != http.StatusOK {
+		t.Fatalf("targeted agent revise owner draft: %d %s", r.status, r.body)
 	}
 	if r := e.api("POST", "/api/v1"+path(id2, "/approve"), e.sec, map[string]any{}); r.status == http.StatusOK {
 		t.Fatal("agent approved")

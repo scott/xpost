@@ -1,63 +1,77 @@
-{{define "content"}}
+{{define "content"}}{{$v := .Data}}
+<a class="crumb crumb-d" href="{{$v.Back}}">{{icon "back"}}{{$v.BackLabel}}</a>
 <div class="ph"><div class="grow"><h1>New post</h1><div class="sub">Written by you, so it counts as approved when you schedule it.</div></div></div>
-{{if .Data.Msg}}<div class="hint bad" role="alert">{{icon "warn"}}<span>{{.Data.Msg}}</span></div>{{end}}
-<form method="post" action="/compose" enctype="multipart/form-data" data-edit data-li data-limit="3000">
+{{template "composekinds" $v.Kinds}}
+{{if $v.Msg}}<div class="hint bad mb12" role="alert">{{icon "warn"}}<span>{{$v.Msg}}</span></div>{{end}}
+{{if not $v.Accounts}}<div class="card pad mw760"><p>No LinkedIn accounts yet.</p><p class="small muted mt6"><a href="/settings/accounts">Add a LinkedIn account in Settings &gt; Accounts</a> to compose LinkedIn posts.</p></div>
+{{else}}
+<form id="licf" method="post" action="/compose" enctype="multipart/form-data" data-edit data-compose data-li data-limit="3000" data-back="{{$v.Back}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="kind" value="linkedin">
+<input type="hidden" name="nonce" value="{{$v.Nonce}}">
+<input type="hidden" name="from" value="{{$v.From}}">
+{{if $v.Media}}<input type="hidden" name="media_id" value="{{$v.Media.ID}}"><input type="hidden" name="media_ref" value="{{$v.Media.Ref}}">{{end}}
+<button class="vh" name="op" value="check" tabindex="-1" aria-hidden="true">Check</button>
 <div class="grid2">
-<div class="card">
+<div class="card pad">
 <div class="sect">Account</div>
 <div class="acctpick">
-{{range .Data.Accounts}}<label class="acctopt{{if eq .Handle $.Data.Acct}} on{{end}}"><input type="radio" name="account" value="{{.Handle}}"{{if eq .Handle $.Data.Acct}} checked{{end}}>{{if eq .Network "linkedin"}}<span class="av s li">{{.Initials}}</span> {{.Handle}} <span class="nb li">LinkedIn</span>{{else}}<span class="av s {{.Color}}">{{.Initials}}</span> @{{.Handle}}{{end}}</label>{{end}}
+{{range $v.Accounts}}<label class="acctopt{{if eq .Handle $v.Acct}} on{{end}}"><input type="radio" name="account" value="{{.Handle}}"{{if eq .Handle $v.Acct}} checked{{end}} data-refresh><span class="av s li">{{.Initials}}</span> {{.Handle}} <span class="nb li">LinkedIn</span></label>{{end}}
 </div>
-<label class="f mt12">Visibility
-<select name="visibility"><option value="PUBLIC"{{if eq .Data.Vis "PUBLIC"}} selected{{end}}>Public</option><option value="CONNECTIONS"{{if eq .Data.Vis "CONNECTIONS"}} selected{{end}}>Connections</option></select>
-</label>
-<p class="tiny muted">$0 API. Single post. LinkedIn has no threads.</p>
-<div class="sect mt16">Post</div>
-<textarea name="text" rows="10" required>{{.Data.Text}}</textarea>
-<div class="row mt8" data-counter><span class="ring p0"></span><span data-n>{{.Data.UTF}} / 3,000</span><span class="grow"></span><span class="tiny muted">{{.Data.Left}} left</span></div>
+<label class="f mt12" for="li_vis">Visibility</label>
+<select id="li_vis" name="visibility"><option value="PUBLIC"{{if eq $v.Vis "PUBLIC"}} selected{{end}}>Public</option><option value="CONNECTIONS"{{if eq $v.Vis "CONNECTIONS"}} selected{{end}}>Connections</option></select>
+<p class="tiny muted mt4">$0 API. Single post. LinkedIn has no threads.</p>
+<label class="f mt16" for="li_text">Post</label>
+<textarea id="li_text" name="text" rows="10" placeholder="Write your LinkedIn post, or jot down rough notes and send them to expand." required>{{$v.Text}}</textarea>
+<div class="row mt8" data-counter><span class="ring p0"></span><span data-n>{{$v.UTF}} / 3,000</span><span class="grow"></span><span class="tiny muted note">{{$v.Left}} left</span></div>
 <p class="tiny muted">~210 chars · "...see more" fold</p>
-{{range .Data.Blocks}}<div class="hint bad mt8" role="alert">{{icon "warn"}}<span>{{.}}</span></div>{{end}}
-{{range .Data.Warns}}<div class="hint warn mt8" role="status">{{icon "warn"}}<span>{{.}}</span></div>{{end}}
-{{if and (not .Data.Blocks) (not .Data.Warns) .Data.Text}}<div class="hint ok mt8" role="status">{{icon "check"}}<span>Checks passed: no em dashes, no banned terms, no hashtags, opening line under 60 characters.</span></div>{{end}}
+{{range $v.Blocks}}<div class="hint bad mt8" role="alert">{{icon "warn"}}<span>{{.}}</span></div>{{end}}
+{{range $v.Warns}}<div class="hint warn mt8" role="status">{{icon "warn"}}<span>{{.}}</span></div>{{end}}
+{{if and (not $v.Blocks) (not $v.Warns) $v.Text}}<div class="hint ok mt8" role="status">{{icon "check"}}<span>Checks passed: no em dashes, no banned terms, no hashtags, opening line under 60 characters.</span></div>{{end}}
 <div class="sect mt16">Attachment (at most one)</div>
 <div class="seg">
-<label class="{{if eq .Data.Attach "none"}}on{{end}}"><input type="radio" name="attach" value="none"{{if eq .Data.Attach "none"}} checked{{end}}>None</label>
-<label class="{{if eq .Data.Attach "image"}}on{{end}}"><input type="radio" name="attach" value="image"{{if eq .Data.Attach "image"}} checked{{end}}>Portrait image</label>
-<label class="{{if eq .Data.Attach "pdf"}}on{{end}}"><input type="radio" name="attach" value="pdf"{{if eq .Data.Attach "pdf"}} checked{{end}}>PDF carousel</label>
+<label class="{{if eq $v.Attach "none"}}on{{end}}"><input type="radio" name="attach" value="none"{{if eq $v.Attach "none"}} checked{{end}}>None</label>
+<label class="{{if eq $v.Attach "image"}}on{{end}}"><input type="radio" name="attach" value="image"{{if eq $v.Attach "image"}} checked{{end}}>Portrait image</label>
+<label class="{{if eq $v.Attach "pdf"}}on{{end}}"><input type="radio" name="attach" value="pdf"{{if eq $v.Attach "pdf"}} checked{{end}}>PDF carousel</label>
 </div>
-<label class="f mt12">File<input type="file" name="file" accept="image/png,image/jpeg,image/gif,application/pdf"></label>
-<label class="f">Alt text<input name="alt" value="{{.Data.Alt}}" maxlength="1000"></label>
-<label class="f">Document title<input name="doc_title" value="{{.Data.Doc}}" maxlength="200"></label>
-<details class="mt12"><summary>Optional link preview card, low reach (~0.51x)</summary>
-<label class="f">Article URL<input name="article_url" value="{{.Data.LinkURL}}" placeholder="https://"></label>
-<label class="f">Title<input name="article_title" value="{{.Data.LinkTitle}}"></label>
-<label class="f">Description<input name="article_description" value="{{.Data.LinkDesc}}"></label>
-<p class="tiny muted">Off unless you fill the URL and choose it. A link card cannot sit next to an image or a PDF.</p>
-<label><input type="radio" name="attach" value="link"{{if eq .Data.Attach "link"}} checked{{end}}>Use the link card</label>
+{{if $v.Media}}<div class="mt10">{{if eq $v.Media.Mime "application/pdf"}}<div class="lidoc"><b>{{if $v.Doc}}{{$v.Doc}}{{else}}PDF attached{{end}}</b><span>PDF document</span></div>{{else}}<img class="th" src="/media/{{$v.Media.Ref}}" alt="{{if $v.Alt}}{{$v.Alt}}{{else}}Attached image{{end}}">{{end}}<div class="mt6"><button class="btn ghost danger" name="op" value="rmmedia" formnovalidate>{{icon "x"}}Remove attachment</button></div></div>{{end}}
+<label class="f mt12" for="li_file">File</label><input id="li_file" type="file" name="file" accept="image/png,image/jpeg,image/gif,application/pdf">
+<label class="f" for="li_alt">Alt text</label><input id="li_alt" name="alt" value="{{$v.Alt}}" maxlength="1000">
+<label class="f" for="li_doc">Document title</label><input id="li_doc" name="doc_title" value="{{$v.Doc}}" maxlength="200">
+<details class="mt12"{{if eq $v.Attach "link"}} open{{end}}><summary>Optional link preview card, low reach (~0.51x)</summary>
+<label class="f" for="li_aurl">Article URL</label><input id="li_aurl" name="article_url" value="{{$v.LinkURL}}" placeholder="https://">
+<label class="f" for="li_atitle">Title</label><input id="li_atitle" name="article_title" value="{{$v.LinkTitle}}">
+<label class="f" for="li_adesc">Description</label><input id="li_adesc" name="article_description" value="{{$v.LinkDesc}}">
+<p class="tiny muted mt4">Off unless you fill the URL and choose it. A link card cannot sit next to an image or a PDF.</p>
+<label class="cbx mt6"><input type="radio" name="attach" value="link"{{if eq $v.Attach "link"}} checked{{end}}><span>Use the link card</span></label>
 </details>
 </div>
 <div>
-<div class="card"><div class="sect">When</div>
-<label class="f">Date<input type="date" name="date" value="{{.Data.WhenDate}}"></label>
-<label class="f">Time<input type="time" name="time" value="{{.Data.WhenTime}}"></label>
-<p class="tiny">{{.Data.When}}</p>
+<div class="card pad"><div class="sect">When</div>
+<div class="when-in mt8"><div><label class="f mt0" for="li_date">Date</label><input id="li_date" type="date" name="date" value="{{$v.WhenDate}}"></div>
+<div><label class="f mt0" for="li_time">Time</label><input id="li_time" type="time" name="time" value="{{$v.WhenTime}}"></div></div>
+<p class="tiny mt6">{{$v.When}}</p>
 <p class="tiny muted">LinkedIn: 12 h minimum and at most 1 post a day.</p>
 </div>
-<div class="card mt12"><div class="sect">Connection</div>
-{{if .Data.Conn}}<p><span class="av s li">{{.Data.Acct}}</span> {{.Data.Name}}</p>
-<p class="tiny">{{if eq .Data.Health "reconnect"}}Reconnect required.{{else}}Token expires in {{.Data.Days}} days.{{end}}</p>
-{{else}}<p>Not connected. <a href="/settings/accounts">Connect in Settings</a></p>{{end}}
+<div class="card pad mt12"><div class="sect">Connection</div>
+{{if $v.Conn}}<p><span class="av s li">{{$v.Acct}}</span> {{$v.Name}}</p>
+<p class="tiny">{{if eq $v.Health "reconnect"}}Reconnect required.{{else}}Token expires in {{$v.Days}} days.{{end}}</p>
+{{else}}<p class="small">Not connected. <a href="/settings/accounts">Connect in Settings</a></p>{{end}}
 </div>
-<div class="card mt12"><div class="sect">Cost</div><p>1 LinkedIn post <b class="t">$0.00</b></p><p class="tiny muted">Nothing counts against the monthly cap.</p></div>
+<div class="card pad mt12"><div class="sect">Cost</div><p>1 LinkedIn post <b class="t">$0.00</b></p><p class="tiny muted">Nothing counts against the monthly cap.</p></div>
+{{template "expandbox" $v}}
 </div>
 </div>
-<div class="row mt16">
-<a class="btn" href="/queue">Cancel</a>
+<div class="card cbar">
+<a class="btn" href="{{$v.Back}}">Cancel</a>
 <span class="grow"></span>
-<button class="btn" name="op" value="save">Save to queue</button>
-<button class="btn pri" name="op" value="schedule" data-primary-submit{{if not .Data.CanSchedule}} disabled{{end}}>{{icon "check"}}Schedule post</button>
+<button class="btn recount" name="op" value="check">Check</button>
+<span class="kbdhint" data-kbd-hint="to save as draft" hidden>Ctrl+Enter to save as draft</span>
+<button class="btn" data-primary-submit name="op" value="save">Save as draft</button>
+{{if $v.RwAgents}}<button class="btn rwb" name="op" value="expand">{{icon "rewrite"}}Expand / Rewrite</button>{{end}}
+<button class="btn pri" name="op" value="schedule"{{if not $v.CanSchedule}} disabled{{end}}>{{icon "check"}}Schedule post</button>
 </div>
-<p class="tiny muted mt8">Save to queue sends it to the Review queue as Pending.</p>
+<p class="tiny muted mt8">Save as draft sends it to the Review queue as Pending.</p>
 </form>
+{{end}}
 {{end}}

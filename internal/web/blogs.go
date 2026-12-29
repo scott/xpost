@@ -160,6 +160,8 @@ func (s *Server) blogView(r *http.Request, d *store.Draft, loc *time.Location) *
 	}
 	v.ShowLint = d.Status == store.StatusPending || d.Status == store.StatusApproved || d.Status == store.StatusFailed
 	switch {
+	case strings.TrimSpace(p.Description) == "":
+		v.Off = "Add a one-line description in Edit before approving."
 	case v.NErr > 0:
 		v.Off = (&store.LintError{Findings: fs}).Error()
 	case !b.Ready():
@@ -329,11 +331,13 @@ func (s *Server) showBlogEdit(w http.ResponseWriter, r *http.Request, u *store.U
 			utcNote += " That is the next UTC day."
 		}
 	}
+	rwAgents := s.editRewriteAgents(r, d)
 	p := s.newPage(r, u)
 	p.Nav, p.Title, p.Back = "queue", "Edit blog post", "/drafts/"+strconv.FormatInt(d.ID, 10)
 	p.Error = msg
 	p.Data = map[string]any{"D": d, "BV": bv, "E": e, "Tags": strings.Join(e.Tags, ", "), "V": version, "When": when, "Source": src, "Editable": editable,
-		"Preview": preview, "Body": blogtext.Render(e.Markdown), "UTCNote": utcNote, "ZoneName": loc.String()}
+		"Preview": preview, "Body": blogtext.Render(e.Markdown), "UTCNote": utcNote, "ZoneName": loc.String(),
+		"RwAgents": rwAgents, "RwNote": r.PostFormValue("rw_note")}
 	s.render(w, status, "blogedit", "app", p)
 }
 
@@ -346,17 +350,19 @@ func (s *Server) blogEditSubmit(w http.ResponseWriter, r *http.Request, u *store
 	// Title and description are one line; their boxes wrap, so line breaks
 	// become spaces.
 	line := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace
+	op := r.PostFormValue("op")
 	e := store.BlogEdit{Title: line(r.PostFormValue("title")), Description: line(r.PostFormValue("description")), Slug: strings.TrimPrefix(strings.TrimSpace(r.PostFormValue("slug")), "/"),
-		Tags: splitTags(r.PostFormValue("tags")), Markdown: strings.ReplaceAll(r.PostFormValue("markdown"), "\r\n", "\n"), CoverAlt: r.PostFormValue("cover_alt")}
+		Tags: splitTags(r.PostFormValue("tags")), Markdown: strings.ReplaceAll(r.PostFormValue("markdown"), "\r\n", "\n"), CoverAlt: r.PostFormValue("cover_alt"),
+		AllowEmptyDesc: op == "expand" || (d.TokenID == 0 && strings.TrimSpace(r.PostFormValue("description")) == "")}
 	when, werr := parseWhen(r.PostFormValue("date"), r.PostFormValue("time"), loc)
 	e.When = when
 	if werr != nil {
 		e.When = d.ScheduledAt
 	}
 	v := formVersion(r)
-	switch r.PostFormValue("op") {
+	switch op {
 	case "preview", "write":
-		s.showBlogEdit(w, r, u, d, e, v, loc, http.StatusOK, "", r.PostFormValue("op") == "preview")
+		s.showBlogEdit(w, r, u, d, e, v, loc, http.StatusOK, "", op == "preview")
 		return
 	}
 	if werr != nil {
@@ -375,6 +381,16 @@ func (s *Server) blogEditSubmit(w http.ResponseWriter, r *http.Request, u *store
 			return
 		}
 		s.showBlogEdit(w, r, u, d, e, v, loc, code, msg, false)
+		return
+	}
+	if op == "expand" {
+		fresh, err := s.st.Draft(r.Context(), d.ID)
+		if err != nil {
+			s.internalError(w, err)
+			return
+		}
+		agentID, _ := strconv.ParseInt(r.PostFormValue("rw_agent"), 10, 64)
+		s.sendExpandRewrite(w, r, u, fresh, agentID, r.PostFormValue("rw_note"), "/queue?kind=blog")
 		return
 	}
 	http.Redirect(w, r, "/queue?kind=blog&done=pending#d"+strconv.FormatInt(d.ID, 10), http.StatusSeeOther)

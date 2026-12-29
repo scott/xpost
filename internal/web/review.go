@@ -60,17 +60,18 @@ type cardView struct {
 	Conflicts  []conflictView
 	Blocked    string       // why Approve is unavailable, if it is
 	Posted     []postedLink // posted drafts: every part's links; When is the posted time
-	// Rewrite (pending agent drafts only)
+	// Rewrite (pending drafts)
 	Agent      *agentView
-	CanRewrite bool    // show the Rewrite button
-	RwOff      string  // why Rewrite is disabled (tooltip), if it is
-	RwHint     string  // hint under the text when Rewrite is off
-	RwLink     string  // its Settings link text
-	RwWarn     string  // the webhook failed its last test
-	RwOpen     bool    // the note box is open
-	RwHref     string  // opens the note box
-	RwClose    string  // closes it
-	RW         *rwView // the latest request's outcome
+	RwAgents   []*agentView // eligible rewrite agents for owner-written drafts
+	CanRewrite bool         // show the Rewrite button
+	RwOff      string       // why Rewrite is disabled (tooltip), if it is
+	RwHint     string       // hint under the text when Rewrite is off
+	RwLink     string       // its Settings link text
+	RwWarn     string       // the webhook failed its last test
+	RwOpen     bool         // the note box is open
+	RwHref     string       // opens the note box
+	RwClose    string       // closes it
+	RW         *rwView      // the latest request's outcome
 	// Blog posts
 	Blog  *blogView
 	Promo *promoView // X posts promoting a blog post
@@ -374,6 +375,7 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 	counts, _ := s.st.QueueCounts(ctx, acct, kind)
 	loc := s.zone(r)
 	agents := s.agentViews(r)
+	eligible := s.rewriteAgents(r)
 	var cards []cardView
 	pub, _ := strconv.ParseInt(q.Get("publish"), 10, 64)
 	baseRet := withQuery(withQuery(r.URL.RequestURI(), "done", ""), "reply", "")
@@ -391,7 +393,7 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 		c := s.card(r, d, accts, loc)
 		c.CSRF, c.Ret = csrfToken(r), baseRet
 		if c.Blog != nil {
-			c.Promos, c.PromoElse = s.nestedPromos(r, d, st, accts, agents, loc)
+			c.Promos, c.PromoElse = s.nestedPromos(r, d, st, accts, agents, eligible, loc)
 			c.QueueNest = true
 			c.Blog.PubHref = withQuery(withQuery(r.URL.RequestURI(), "done", ""), "publish", strconv.FormatInt(d.ID, 10)) + "#d" + strconv.FormatInt(d.ID, 10)
 			c.Blog.PubClose = withQuery(withQuery(r.URL.RequestURI(), "done", ""), "publish", "") + "#d" + strconv.FormatInt(d.ID, 10)
@@ -400,7 +402,7 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 				c.Ret = c.Blog.PubClose
 			}
 		}
-		s.rewriteCard(r, &c, agents, loc)
+		s.rewriteCard(r, &c, agents, eligible, loc)
 		s.replyQueue(r, &c)
 		cards = append(cards, c)
 	}
@@ -498,6 +500,9 @@ func (s *Server) showQueue(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 	p.Error, p.Flash = errMsg, flash
 	p.NewPost = "/compose"
+	if kind == store.KindBlog || kind == store.KindLinkedIn {
+		p.NewPost = "/compose?kind=" + kind
+	}
 	// Posting and failed drafts (failed includes parts whose outcome is
 	// unknown) have no tab here: they live on the Log page, so say so.
 	p.Data = map[string]any{"Cards": cards, "Status": st, "AcctChips": acctChips, "StatusChips": statusChips, "Return": baseRet,

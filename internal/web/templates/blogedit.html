@@ -34,9 +34,10 @@
 <div><label class="f" for="time">Time</label><input type="time" id="time" name="time" step="900" value="{{.Data.When.Clock}}"{{if not .Data.Editable}} disabled{{end}}></div></div>
 <div class="tiny muted mt6">{{if .Data.UTCNote}}{{.Data.UTCNote}}{{else}}{{.Data.ZoneName}} ({{.Data.When.Zone}}){{end}}</div>
 </section>
+{{if and .Data.Editable .Data.RwAgents}}{{template "expandbox" .Data}}{{end}}
 </aside>
 </div>
-{{if .Data.Editable}}<div class="card pad bebar mt12"><span class="grow"></span><span class="kbdhint" data-kbd-hint="to save" hidden>Ctrl+Enter to save</span><a class="btn" href="/drafts/{{$d.ID}}">Cancel</a><button class="btn pri" name="op" value="save" data-primary-submit>{{icon "check"}}Save</button></div>
+{{if .Data.Editable}}<div class="card pad bebar mt12"><span class="grow"></span><span class="kbdhint" data-kbd-hint="to save" hidden>Ctrl+Enter to save</span><a class="btn" href="/drafts/{{$d.ID}}">Cancel</a>{{if .Data.RwAgents}}<button class="btn rwb" name="op" value="expand" formnovalidate>{{icon "rewrite"}}Expand / Rewrite</button>{{end}}<button class="btn pri" name="op" value="save" data-primary-submit>{{icon "check"}}Save</button></div>
 <div class="tiny muted ta-r mt6">Saving keeps it in Pending. Editing an approved post sends it back to Pending.</div>{{end}}
 </form>
 {{end}}

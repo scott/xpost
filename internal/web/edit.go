@@ -188,6 +188,7 @@ func (s *Server) showEditV(w http.ResponseWriter, r *http.Request, u *store.User
 	p.Nav, p.Title, p.Back = "queue", "Edit draft", "/queue"
 	p.Error = msg
 	editable := d.Status == store.StatusPending || d.Status == store.StatusApproved
+	rwAgents := s.editRewriteAgents(r, d)
 	p.Data = map[string]any{
 		"D": d, "Acct": accts[d.Account], "Parts": pv, "NParts": len(pv), "CanAddPart": len(pv) < store.MaxParts, "FirstOver": firstOver,
 		"When": s.when(at, loc), "Orig": s.when(d.ScheduledAt, loc), "Slots": s.slots(r, d, at, loc), "Spacing": s.spacingNote(r, d, at, loc),
@@ -195,6 +196,7 @@ func (s *Server) showEditV(w http.ResponseWriter, r *http.Request, u *store.User
 		"UploadUnverified": images > 0 && !s.st.Rates.UploadKnown, "AltUnverified": alts > 0 && !s.st.Rates.AltKnown, "Events": evs,
 		"Editable": editable, "Approved": d.Status == store.StatusApproved, "Deletable": d.Status != store.StatusPosting && d.Status != store.StatusPosted,
 		"Max": store.MaxImages, "Limit": weight.Limit, "ZoneName": loc.String(), "V": d.Version,
+		"RwAgents": rwAgents, "RwNote": r.PostFormValue("rw_note"),
 	}
 	// A re-render keeps the version the owner first opened, so a save can
 	// never apply over changes they have not seen.
@@ -294,7 +296,7 @@ func (s *Server) editSubmit(w http.ResponseWriter, r *http.Request, u *store.Use
 		if _, err := fmt.Sscanf(op, "rmimg:%d:%d", &i, &j); err == nil && i >= 0 && i < len(parts) && j >= 0 && j < len(parts[i].Media) {
 			parts[i].Media = append(parts[i].Media[:j], parts[i].Media[j+1:]...)
 		}
-	case op == "save" || op == "approve":
+	case op == "save" || op == "approve" || op == "expand":
 		if perr != nil {
 			s.showEdit(w, r, u, d, parts, at, http.StatusBadRequest, "Pick a date and a time.")
 			return
@@ -328,6 +330,16 @@ func (s *Server) editSubmit(w http.ResponseWriter, r *http.Request, u *store.Use
 				m = "This draft changed since you opened it. This is the current version; make your edit again."
 			}
 			s.showEditV(w, r, u, d, parts, at, code, m, stale)
+			return
+		}
+		if op == "expand" {
+			fresh, err := s.st.Draft(ctx, id)
+			if err != nil {
+				s.internalError(w, err)
+				return
+			}
+			agentID, _ := strconv.ParseInt(r.PostFormValue("rw_agent"), 10, 64)
+			s.sendExpandRewrite(w, r, u, fresh, agentID, r.PostFormValue("rw_note"), "/queue")
 			return
 		}
 		flash := "saved"

@@ -160,7 +160,7 @@ var promoOrder = []string{store.StatusPending, store.StatusApproved, store.Statu
 // any X card (Rewrite by the X rules). A promo on another tab is not nested
 // here: it shows on its own tab (nested there if its blog is on that tab,
 // otherwise as its own card), and this card links to it.
-func (s *Server) nestedPromos(r *http.Request, blog *store.Draft, tab string, accts map[string]store.Account, agents map[int64]*agentView, loc *time.Location) ([]cardView, []promoElse) {
+func (s *Server) nestedPromos(r *http.Request, blog *store.Draft, tab string, accts map[string]store.Account, agents map[int64]*agentView, eligible []*agentView, loc *time.Location) ([]cardView, []promoElse) {
 	ps, _ := s.st.Promos(r.Context(), blog.ID)
 	var out []cardView
 	other := map[string]*promoElse{}
@@ -176,7 +176,7 @@ func (s *Server) nestedPromos(r *http.Request, blog *store.Draft, tab string, ac
 		}
 		c := s.card(r, p, accts, loc)
 		c.CSRF, c.Ret, c.Nested = csrfToken(r), r.URL.RequestURI(), true
-		s.rewriteCard(r, &c, agents, loc)
+		s.rewriteCard(r, &c, agents, eligible, loc)
 		out = append(out, c)
 	}
 	var els []promoElse

@@ -119,6 +119,14 @@ document.addEventListener('click', function (e) {
 // Composer: Cancel asks first when there is text; part rows open in
 // place on a phone; account, time and image changes refresh the checks.
 (function () {
+  document.querySelectorAll('form[data-compose]').forEach(function (f) {
+    if (f.id === 'cf') return;
+    f.addEventListener('change', function (e) {
+      if (!e.target.matches('[data-refresh]')) return;
+      var b = f.querySelector('button[value=check]');
+      if (b) { if (f.requestSubmit) f.requestSubmit(b); else b.click(); }
+    });
+  });
   var form = document.getElementById('cf');
   if (!form || !form.hasAttribute('data-compose')) return;
   function dirty() {

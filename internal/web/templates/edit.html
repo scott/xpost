@@ -40,6 +40,7 @@
 <div class="costrow"><div class="small">{{range .Data.CostLines}}<div>{{.N}} {{.Label}}{{if ne .N 1}}s{{end}} × {{.Rate}}</div>{{end}}</div><b class="t">{{.Data.Cost}}</b></div>
 <p class="tiny muted mt8">{{if .Data.RatesKnown}}Rates from the server config; check them against console.x.com.{{else}}Cost rates are not configured on this server, so this is unverified.{{end}}{{if .Data.UploadUnverified}} The image upload rate is not set, so this draft waits until it is.{{end}}{{if .Data.AltUnverified}} The alt text rate is not set, so this draft waits until it is.{{end}}</p></section>
 <section class="card side-p"><h2>History</h2><ul class="hist">{{range .Data.Events}}<li><span>{{.What}} · {{.Who}} · {{.At}}</span></li>{{end}}</ul></section>
+{{if and $ed .Data.RwAgents}}{{template "expandbox" .Data}}{{end}}
 </div>
 </div>
 {{if $ed}}<div class="card savebar">
@@ -50,6 +51,7 @@
 <a class="btn cancel-d" href="/queue">Cancel</a>
 <span class="kbdhint" data-kbd-hint="to save" hidden>Ctrl+Enter to save</span>
 <button class="btn" data-primary-submit name="op" value="save" data-save{{if .Data.FirstOver}} disabled{{end}}>{{if .Data.Approved}}Save, back to pending{{else}}Save{{end}}</button>
+{{if .Data.RwAgents}}<button class="btn rwb" name="op" value="expand" data-save{{if .Data.FirstOver}} disabled{{end}}>{{icon "rewrite"}}Expand / Rewrite</button>{{end}}
 <button class="btn pri" name="op" value="approve" data-save{{if .Data.FirstOver}} disabled{{end}}>{{icon "check"}}Save and approve</button>
 </div>{{end}}
 </form>

@@ -167,6 +167,7 @@ func (s *Server) showLIEdit(w http.ResponseWriter, r *http.Request, u *store.Use
 	hasArticle := st.ArticleURL != "" || st.ArticleTitle != "" || st.ArticleDesc != "" || st.Thumb != nil
 
 	accts := s.accountMap(r)
+	rwAgents := s.editRewriteAgents(r, d)
 	p := s.newPage(r, u)
 	p.Nav, p.Title, p.Back = "queue", "Edit draft", "/queue"
 	p.Error = msg
@@ -183,6 +184,7 @@ func (s *Server) showLIEdit(w http.ResponseWriter, r *http.Request, u *store.Use
 		"Events": evs, "Editable": editable, "Approved": d.Status == store.StatusApproved,
 		"Deletable": d.Status != store.StatusPosting && d.Status != store.StatusPosted,
 		"V":         d.Version,
+		"RwAgents":  rwAgents, "RwNote": r.PostFormValue("rw_note"),
 	}
 	if v := formVersion(r); r.Method == http.MethodPost && v > 0 && !stale {
 		p.Data.(map[string]any)["V"] = v
@@ -271,7 +273,7 @@ func (s *Server) liEditSubmit(w http.ResponseWriter, r *http.Request, u *store.U
 	case "rmarticle":
 		st.ArticleURL, st.ArticleTitle, st.ArticleDesc = "", "", ""
 		st.Thumb = nil
-	case "save", "approve":
+	case "save", "approve", "expand":
 		if msg != "" {
 			s.showLIEdit(w, r, u, d, st, at, http.StatusBadRequest, msg, false)
 			return
@@ -320,6 +322,16 @@ func (s *Server) liEditSubmit(w http.ResponseWriter, r *http.Request, u *store.U
 				m = "This draft changed since you opened it. This is the current version; make your edit again."
 			}
 			s.showLIEdit(w, r, u, d, st, at, code, m, stale)
+			return
+		}
+		if op == "expand" {
+			fresh, err := s.st.Draft(ctx, d.ID)
+			if err != nil {
+				s.internalError(w, err)
+				return
+			}
+			agentID, _ := strconv.ParseInt(r.PostFormValue("rw_agent"), 10, 64)
+			s.sendExpandRewrite(w, r, u, fresh, agentID, r.PostFormValue("rw_note"), "/queue?kind=linkedin")
 			return
 		}
 		flash := "saved"

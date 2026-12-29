@@ -1,9 +1,12 @@
 {{define "content"}}{{$v := .Data}}{{$st := $v.St}}
 <a class="crumb crumb-d" href="{{$v.Back}}">{{icon "back"}}{{$v.BackLabel}}</a>
 <div class="ph"><div class="grow"><h1>New post</h1><div class="sub">Written by you, so it counts as approved when you schedule it.</div></div></div>
+{{template "composekinds" $v.Kinds}}
+{{if not $v.Accts}}<div class="card pad mw760"><p>No X accounts yet.</p><p class="small muted mt6"><a href="/settings/accounts">Add an X account in Settings &gt; Accounts</a> to compose X posts.</p></div>
+{{else}}
 {{if $v.Confirm}}<div class="hint warn banner ccfm" role="alert">{{icon "warn"}}<span class="grow">Discard this post? What you wrote is not saved.</span><a class="btn danger" href="{{$v.Back}}">Discard</a><button class="btn" form="cf" name="op" value="check">Keep editing</button></div>{{end}}
 <form id="cf" method="post" action="/compose" enctype="multipart/form-data" data-edit data-compose data-limit="{{$v.Limit}}" data-warn="260" data-back="{{$v.Back}}">
-<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="nonce" value="{{$st.Nonce}}"><input type="hidden" name="from" value="{{$st.From}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="kind" value="x"><input type="hidden" name="nonce" value="{{$st.Nonce}}"><input type="hidden" name="from" value="{{$st.From}}">
 <input type="hidden" name="mode" value="{{$st.Mode}}"><input type="hidden" name="slot" value="{{$st.Slot}}"><input type="hidden" name="active" value="{{$st.Active}}"><input type="hidden" name="parts" value="{{$v.NParts}}">
 <button class="vh" name="op" value="check" tabindex="-1" aria-hidden="true">Check</button>
 <div class="cg">
@@ -65,6 +68,7 @@
 </div>{{end}}{{end}}
 {{if and $v.CostBlock (ne $v.CostBlock "over")}}<div class="hint warn mt10">{{icon "warn"}}<span>{{$v.CostBlock}}</span></div>{{end}}
 </section>
+{{template "expandbox" $v}}
 <p class="tiny muted cfoot-m">Save as draft sends it to the Review queue as Pending.</p>
 </div>
 </div>
@@ -75,8 +79,10 @@
 <button class="btn recount" name="op" value="check">Check</button>
 <span class="kbdhint" data-kbd-hint="to save as draft" hidden>Ctrl+Enter to save as draft</span>
 <button class="btn" data-primary-submit name="op" value="draft" data-save data-gate="draft" data-other="{{$v.DraftOther}}"{{if $v.DraftBlock}} disabled{{end}}>Save as draft</button>
+{{if $v.RwAgents}}<button class="btn rwb" name="op" value="expand" data-save data-gate="draft" data-other="{{$v.DraftOther}}"{{if $v.DraftBlock}} disabled{{end}}>{{icon "rewrite"}}Expand / Rewrite</button>{{end}}
 <button class="btn pri" name="op" value="schedule" data-save data-gate="schedule" data-other="{{$v.Other}}" data-tail="{{$v.OtherTail}}"{{if $v.SchedBlock}} disabled{{end}}>{{icon "check"}}Schedule</button>
 </div>
 <p class="tiny muted cfoot">Save as draft sends it to the Review queue as Pending.</p>
 </form>
+{{end}}
 {{end}}
