@@ -154,14 +154,32 @@ from the environment or a file outside the repo.
 The monthly spend cap is not an env setting. The owner sets it in Settings.
 There is no default cap.
 
-### Structured logging (Ledge, optional)
+### Structured JSON logging (optional)
 
-Logging to [Ledge](https://github.com/scott/ledge) is off by default. Set
-`LEDGE_INGEST_URL` (for example `https://logs.example.com/api/v1/batches`),
-`LEDGE_INGEST_TOKEN_FILE` (for example `/etc/xpost/ledge.token`), and
-optionally `LEDGE_ENV` to ship structured logs, HTTP request traces, and
-5xx/panic errors while keeping existing `stderr` output (including fail2ban
-auth lines) unchanged.
+Plain-text logging (`XPOST_LOG_FORMAT=text`) is the default. Set
+`XPOST_LOG_FORMAT=json` (or pass `-log-format json`) and optionally
+`XPOST_LOG_LEVEL` (`trace`, `debug`, `info`, `warn`, `error`, `fatal`; default
+`info`) to emit one UTF-8 JSON object per line to `stderr` matching Go's
+`log/slog.NewJSONHandler` format (`time`, `level`, `msg`, plus structured
+attributes):
+
+- Parses and propagates W3C `traceparent` headers into `trace_id` and `span_id`.
+- Strips query strings and setup tokens from logged paths, logs `5xx` responses,
+  and recovers panics with `exception.type`, `exception.message`, and
+  `exception.stacktrace`.
+- Redacts configured X/LinkedIn secrets, master keys, bearer tokens, and cookies
+  before emission, while keeping auth failure lines compatible with fail2ban.
+
+To ship `xpost.service` journald logs to a [Ledge](https://github.com/scott/ledge)
+server with zero in-process SDK dependency, run `ledge ship` alongside xpost:
+
+```sh
+ledge ship \
+  --url https://logs.example.com \
+  --token-file /etc/ledge/xpost-write.token \
+  --unit xpost.service \
+  --cursor-file /var/lib/ledge-shipper/xpost.cursor
+```
 
 ## Commands
 

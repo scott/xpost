@@ -29,8 +29,6 @@ import (
 	// no /usr/share/zoneinfo, and XPOST_TZ or the owner's zone must still load.
 	_ "time/tzdata"
 
-	ledgesdk "github.com/scott/ledge/sdk"
-
 	"github.com/scott/xpost/internal/blog"
 	"github.com/scott/xpost/internal/blog/gander"
 	"github.com/scott/xpost/internal/blog/hookpub"
@@ -38,6 +36,7 @@ import (
 	"github.com/scott/xpost/internal/demo"
 	"github.com/scott/xpost/internal/liauth"
 	"github.com/scott/xpost/internal/lilint"
+	"github.com/scott/xpost/internal/obslog"
 	"github.com/scott/xpost/internal/poster"
 	"github.com/scott/xpost/internal/secret"
 	"github.com/scott/xpost/internal/store"
@@ -122,6 +121,13 @@ const (
 // EnvScheduler turns posting on. Anything but "on" (or unset/"off") is an
 // error, so a typo never silently means either state.
 const EnvScheduler = "XPOST_SCHEDULER"
+
+// EnvLogFormat selects the log output format: "text" (default) or "json".
+const EnvLogFormat = "XPOST_LOG_FORMAT"
+
+// EnvLogLevel sets the minimum log level when XPOST_LOG_FORMAT=json
+// (trace, debug, info, warn, error, fatal; default info).
+const EnvLogLevel = "XPOST_LOG_LEVEL"
 
 // EnvBlogsEnabled turns on the optional blog feature: blog drafts, the
 // Blog queue kind, Settings > Blogs and its import, and the blog
@@ -508,8 +514,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fake := fs.Bool("fake-poster", false, "run the dispatcher with the fake poster (logs, never calls X)")
 		rpID := fs.String("rp-id", envOr("XPOST_RP_ID", ""), "WebAuthn relying party ID (default: the host of -base-url)")
 		rpOrigin := fs.String("rp-origin", envOr("XPOST_RP_ORIGIN", ""), "origin browsers report for passkeys (default: from -base-url)")
+		logFormat := fs.String("log-format", envOr(EnvLogFormat, obslog.FormatText), "log output format: text or json")
+		logLevel := fs.String("log-level", envOr(EnvLogLevel, "info"), "minimum log level for JSON logging: trace, debug, info, warn, error, fatal")
 		if fs.Parse(args) != nil {
 			return 2
+		}
+		if _, err := obslog.ParseFormat(*logFormat); err != nil {
+			return fail(fmt.Errorf("%s: %w", EnvLogFormat, err))
+		}
+		if _, err := obslog.ParseLevel(*logLevel); err != nil {
+			return fail(fmt.Errorf("%s: %w", EnvLogLevel, err))
 		}
 		if *fake && !loopbackURL(c.baseURL) {
 			return fail(fmt.Errorf("-fake-poster is for local development only (base URL %s is not loopback)", c.baseURL))
@@ -610,18 +624,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if licfg != nil && licfg.ClientSecret != "" {
 			extraSecrets = append(extraSecrets, licfg.ClientSecret)
 		}
-		ledgeClient, err := ledgesdk.InitFromEnv("xpost", extraSecrets...)
+		logger, err := obslog.New(obslog.Config{
+			Format:  *logFormat,
+			Level:   *logLevel,
+			Output:  stderr,
+			Secrets: extraSecrets,
+		})
 		if err != nil {
-			fmt.Fprintf(stderr, "xpost: ledge logging disabled: %v\n", err)
+			return fail(err)
 		}
-		defer func() {
-			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = ledgeClient.Shutdown(sctx)
-		}()
-		restoreLogs := ledgeClient.InstallDefault()
+		restoreLogs := logger.InstallDefault()
 		defer restoreLogs()
-		logOut := ledgeClient.NewLogWriter(stderr)
+		logOut := logger.LineWriter("xpost")
+		failLogOut := logger.FailLogWriter()
 
 		bw := wireBlogs(st, mode, blogLive, blogImport, version, logOut)
 		if !blogsOn {
@@ -639,47 +654,47 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		srv, err := web.New(st, web.Config{BaseURL: c.baseURL, RPID: *rpID, RPOrigin: *rpOrigin, SecureCookies: !*insecure, TrustProxy: *trustProxy, Location: loc, Demo: *demoBadge, BlogsEnabled: blogsOn, LinkedInEnabled: liOn, LI: licfg, FailLog: logOut, Log: logOut, WrapHandler: ledgeClient.WrapHTTP, X: xcfg, Version: version, Scheduler: mode, XstatsURL: xstats, BlogWake: wake, BlogTest: bw.test, BlogImport: bw.importer, ImportAllow: importAllowed})
+		srv, err := web.New(st, web.Config{BaseURL: c.baseURL, RPID: *rpID, RPOrigin: *rpOrigin, SecureCookies: !*insecure, TrustProxy: *trustProxy, Location: loc, Demo: *demoBadge, BlogsEnabled: blogsOn, LinkedInEnabled: liOn, LI: licfg, FailLog: failLogOut, Log: logOut, WrapHandler: logger.WrapHTTP, X: xcfg, Version: version, Scheduler: mode, XstatsURL: xstats, BlogWake: wake, BlogTest: bw.test, BlogImport: bw.importer, ImportAllow: importAllowed})
 		if err != nil {
 			return fail(err)
 		}
 		bw.attach(srv)
 		if blogsOn {
-			fmt.Fprintf(stderr, "xpost: blogs on (%s=1)\n", EnvBlogsEnabled)
+			fmt.Fprintf(logOut, "xpost: blogs on (%s=1)\n", EnvBlogsEnabled)
 		} else {
-			fmt.Fprintf(stderr, "xpost: blogs off (%s not 1): blog pages, the Blog queue kind and blog proposals are hidden\n", EnvBlogsEnabled)
+			fmt.Fprintf(logOut, "xpost: blogs off (%s not 1): blog pages, the Blog queue kind and blog proposals are hidden\n", EnvBlogsEnabled)
 		}
 		if blogImport {
-			fmt.Fprintf(stderr, "xpost: blog import on (%s=1): Settings > Blogs can read existing posts; only the import's GETs can leave\n", EnvBlogImport)
+			fmt.Fprintf(logOut, "xpost: blog import on (%s=1): Settings > Blogs can read existing posts; only the import's GETs can leave\n", EnvBlogImport)
 		} else {
-			fmt.Fprintf(stderr, "xpost: blog import off (%s not 1)\n", EnvBlogImport)
+			fmt.Fprintf(logOut, "xpost: blog import off (%s not 1)\n", EnvBlogImport)
 		}
 		sweepDone := startSweeper(ctx, st, logOut)
 		var dispatchDone <-chan struct{}
 		switch mode {
 		case schedFake:
 			dispatchDone = startDispatcher(ctx, st, mode, srv.XManager(), loc, logOut, blogWake, blogPub)
-			fmt.Fprintln(stderr, "xpost: fake poster on: approved, due drafts are marked posted with fake ids; nothing is sent to X")
+			fmt.Fprintln(logOut, "xpost: fake poster on: approved, due drafts are marked posted with fake ids; nothing is sent to X")
 			if blogsOn {
 				if blogLive {
-					fmt.Fprintf(stderr, "xpost: live blog publishing on (%s=1): Publisher API blogs publish through their API; webhook blogs wake their agent\n", EnvBlogLive)
+					fmt.Fprintf(logOut, "xpost: live blog publishing on (%s=1): Publisher API blogs publish through their API; webhook blogs wake their agent\n", EnvBlogLive)
 				} else {
-					fmt.Fprintln(stderr, "xpost: fake blog publisher on: approved, due blog posts are marked published; nothing is sent to any blog")
+					fmt.Fprintln(logOut, "xpost: fake blog publisher on: approved, due blog posts are marked published; nothing is sent to any blog")
 				}
 			}
 
 		case schedOn:
 			dispatchDone = startDispatcher(ctx, st, mode, srv.XManager(), loc, logOut, blogWake, blogPub)
-			fmt.Fprintf(stderr, "xpost: scheduler ON: approved, due drafts post to X (create-post host %s, media host %s)\n", hostOf(xcfg.PostURL), hostOf(xcfg.MediaURL))
+			fmt.Fprintf(logOut, "xpost: scheduler ON: approved, due drafts post to X (create-post host %s, media host %s)\n", hostOf(xcfg.PostURL), hostOf(xcfg.MediaURL))
 		}
 		if !rates.Known {
-			fmt.Fprintln(stderr, "xpost: cost rates unverified (XPOST_COST_POST_USD, XPOST_COST_LINK_POST_USD not set): the spend meter shows unverified and nothing posts")
+			fmt.Fprintln(logOut, "xpost: cost rates unverified (XPOST_COST_POST_USD, XPOST_COST_LINK_POST_USD not set): the spend meter shows unverified and nothing posts")
 		}
 		if !rates.UploadKnown {
-			fmt.Fprintln(stderr, "xpost: image upload rate unverified (XPOST_COST_MEDIA_UPLOAD_USD not set): drafts with images wait")
+			fmt.Fprintln(logOut, "xpost: image upload rate unverified (XPOST_COST_MEDIA_UPLOAD_USD not set): drafts with images wait")
 		}
 		if !rates.AltKnown {
-			fmt.Fprintln(stderr, "xpost: alt text rate unverified (XPOST_COST_MEDIA_METADATA_USD not set): drafts with alt text wait")
+			fmt.Fprintln(logOut, "xpost: alt text rate unverified (XPOST_COST_MEDIA_METADATA_USD not set): drafts with alt text wait")
 		}
 		var liDone <-chan struct{}
 		if liOn && liLive && (mode == schedOn || mode == schedFake) {
@@ -687,45 +702,45 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if liOn {
 			if liLive && (mode == schedOn || mode == schedFake) {
-				fmt.Fprintf(stderr, "xpost: LinkedIn posting on (%s=1 and %s=1)\n", "XPOST_LINKEDIN_ENABLED", "XPOST_LINKEDIN_LIVE")
+				fmt.Fprintf(logOut, "xpost: LinkedIn posting on (%s=1 and %s=1)\n", "XPOST_LINKEDIN_ENABLED", "XPOST_LINKEDIN_LIVE")
 			} else if liLive {
-				fmt.Fprintf(stderr, "xpost: LinkedIn posting off: %s=1 but the scheduler is not running\n", "XPOST_LINKEDIN_LIVE")
+				fmt.Fprintf(logOut, "xpost: LinkedIn posting off: %s=1 but the scheduler is not running\n", "XPOST_LINKEDIN_LIVE")
 			} else {
-				fmt.Fprintf(stderr, "xpost: LinkedIn on (%s=1); posting off (%s not 1): approved drafts stay queued\n", "XPOST_LINKEDIN_ENABLED", "XPOST_LINKEDIN_LIVE")
+				fmt.Fprintf(logOut, "xpost: LinkedIn on (%s=1); posting off (%s not 1): approved drafts stay queued\n", "XPOST_LINKEDIN_ENABLED", "XPOST_LINKEDIN_LIVE")
 			}
 			if licfg.Enabled() {
-				fmt.Fprintf(stderr, "xpost: LinkedIn connect on (token endpoint host %s); callback %s\n", hostOf(licfg.TokenURL), licfg.RedirectURL)
+				fmt.Fprintf(logOut, "xpost: LinkedIn connect on (token endpoint host %s); callback %s\n", hostOf(licfg.TokenURL), licfg.RedirectURL)
 			} else {
-				fmt.Fprintf(stderr, "xpost: LinkedIn connect off (%s not set)\n", liauth.EnvClientID)
+				fmt.Fprintf(logOut, "xpost: LinkedIn connect off (%s not set)\n", liauth.EnvClientID)
 			}
 			if warn := liauth.VersionWarning(licfg.Version, time.Now()); warn != "" {
-				fmt.Fprintln(stderr, "xpost: "+warn)
+				fmt.Fprintln(logOut, "xpost: "+warn)
 			}
 		} else {
-			fmt.Fprintf(stderr, "xpost: LinkedIn off (%s not 1)\n", "XPOST_LINKEDIN_ENABLED")
+			fmt.Fprintf(logOut, "xpost: LinkedIn off (%s not 1)\n", "XPOST_LINKEDIN_ENABLED")
 		}
 		if xcfg.Enabled() {
-			fmt.Fprintf(stderr, "xpost: X connect on (token endpoint host %s); callback %s\n", hostOf(xcfg.TokenURL), xcfg.RedirectURL)
+			fmt.Fprintf(logOut, "xpost: X connect on (token endpoint host %s); callback %s\n", hostOf(xcfg.TokenURL), xcfg.RedirectURL)
 		} else {
-			fmt.Fprintf(stderr, "xpost: X connect off (%s not set)\n", xauth.EnvClientID)
+			fmt.Fprintf(logOut, "xpost: X connect off (%s not set)\n", xauth.EnvClientID)
 		}
 		if xstats != "" {
-			fmt.Fprintf(stderr, "xpost: xstats links on (%s)\n", hostOf(xstats))
+			fmt.Fprintf(logOut, "xpost: xstats links on (%s)\n", hostOf(xstats))
 		} else {
-			fmt.Fprintf(stderr, "xpost: xstats links off (%s not set)\n", web.EnvXstatsURL)
+			fmt.Fprintf(logOut, "xpost: xstats links off (%s not set)\n", web.EnvXstatsURL)
 		}
 		if mode == schedOff {
-			fmt.Fprintf(stderr, "xpost: posting off: no dispatcher or poster is running (%s is not on)\n", EnvScheduler)
+			fmt.Fprintf(logOut, "xpost: posting off: no dispatcher or poster is running (%s is not on)\n", EnvScheduler)
 		}
 		switch {
 		case blogLive && mode == schedOff:
-			fmt.Fprintf(stderr, "xpost: live blog publishing: Test reads Publisher API blogs and wakes webhook agents with blog.test (%s=1); nothing publishes while posting is off\n", EnvBlogLive)
+			fmt.Fprintf(logOut, "xpost: live blog publishing: Test reads Publisher API blogs and wakes webhook agents with blog.test (%s=1); nothing publishes while posting is off\n", EnvBlogLive)
 		case blogLive && mode == schedOn:
-			fmt.Fprintf(stderr, "xpost: live blog publishing on (%s=1): Publisher API blogs publish through their API; webhook blogs wake their agent\n", EnvBlogLive)
+			fmt.Fprintf(logOut, "xpost: live blog publishing on (%s=1): Publisher API blogs publish through their API; webhook blogs wake their agent\n", EnvBlogLive)
 		case !blogLive:
-			fmt.Fprintf(stderr, "xpost: live blog publishing off (%s not 1): no blog host is contacted\n", EnvBlogLive)
+			fmt.Fprintf(logOut, "xpost: live blog publishing off (%s not 1): no blog host is contacted\n", EnvBlogLive)
 		}
-		fmt.Fprintf(stderr, "xpost %s listening on %s (%s)\n", version, *addr, c.baseURL)
+		fmt.Fprintf(logOut, "xpost %s listening on %s (%s)\n", version, *addr, c.baseURL)
 		serr := srv.ListenAndServe(ctx, *addr)
 		if dispatchDone != nil && ctx.Err() != nil {
 			<-dispatchDone // let an X call in flight finish and be recorded

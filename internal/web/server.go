@@ -301,6 +301,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler:           s.Handler(),
+		ErrorLog:          s.log,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second, // the live stream lifts it for itself
 		WriteTimeout:      60 * time.Second, // likewise, per write
