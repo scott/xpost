@@ -25,3 +25,22 @@ Re-running bootstrap is safe:
 - It never edits other sites in `/etc/caddy/Caddyfile`. It adds a single `import` line.
 
 For a test machine without public DNS, use `--internal-tls`. Caddy then uses its own CA instead of Let's Encrypt.
+
+## Structured JSON logs and shipping (optional)
+
+Plain-text logs are the default. To emit one UTF-8 JSON log line per event to journald (with W3C `traceparent` correlation, `5xx`/panic `exception.*` attributes, and pre-emission secret redaction), add the following to `/etc/xpost/env` and run `systemctl restart xpost`:
+
+```sh
+XPOST_LOG_FORMAT=json
+XPOST_LOG_LEVEL=info
+```
+
+To ship `xpost.service` journald logs to a Ledge server without coupling xpost to Ledge, run `ledge ship` with a private `0600` write token file and a persistent cursor file:
+
+```sh
+ledge ship \
+  --url https://logs.example.com \
+  --token-file /etc/ledge/xpost-write.token \
+  --unit xpost.service \
+  --cursor-file /var/lib/ledge-shipper/xpost.cursor
+```
